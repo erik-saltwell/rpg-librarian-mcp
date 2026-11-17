@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sqlalchemy import inspect as sql_inspect
 from sqlalchemy import select as sql_select
 from sqlmodel import Session, col, select
 
@@ -19,14 +20,15 @@ from ..db import session_scope
 from ..entries import ensure_file_entry
 from ..errors import UsageError
 from ..infrastructure.walk import is_filtered
-from ..model import Disposition, File, Root, RootKind
+from ..model import ClearedContent, Disposition, File, Root, RootKind
+from ..model.ClearedContent import REJECTED_DISPOSITIONS
 from ..observability import (
     FileTracker,
     log_call_fields,
     log_file_fields,
     mark_file_error,
 )
-from ..paths import desired_trash_path
+from ..paths import TRASH_BUCKETS, desired_trash_path
 from ..progress import report, track
 from ..services.duplicates import duplicate_rank
 from ..services.filename_policy import PathAllocator
@@ -62,6 +64,7 @@ class DedupeStats:
     bytes_read: int = 0
     survivors: int = 0
     duplicates: int = 0
+    cleared: int = 0
     errors: int = 0
     dry_run: bool = False
 
@@ -161,6 +164,19 @@ class Deduper:
                 Copy(Path(roots[rid].path) / relative, size, mtime, fid)
             )
             self.known_sizes.add(size)
+        # Bytes `clean` deleted after a discard/superseded decision have no copy left
+        # to be a duplicate of; re-apply that decision instead of filing them anew.
+        self.cleared: dict[str, tuple[int, Disposition]] = {}
+        if sql_inspect(session.connection()).has_table(ClearedContent.__tablename__):
+            for digest, size, disposition in session.exec(
+                select(
+                    ClearedContent.sha256,
+                    ClearedContent.size_bytes,
+                    ClearedContent.disposition,
+                ).where(col(ClearedContent.disposition).in_(REJECTED_DISPOSITIONS))
+            ).all():
+                self.cleared[digest] = (size, Disposition(disposition))
+                self.known_sizes.add(size)
         self.allocator = PathAllocator(current, self.library)
 
     def process(self, paths: list[Path]) -> None:
@@ -262,6 +278,12 @@ class Deduper:
                     "pending duplicate has no available original; leave it in place "
                     "and restore the original or use scan to reconcile it"
                 )
+            rejected = self.cleared.get(digest)
+            if rejected is not None and rejected[0] == stat.st_size:
+                self.stats.cleared += 1
+                log_file_fields(result="cleared", cleared_disposition=rejected[1].value)
+                self._trash(path, relative, stat, None, digest, rejected[1], None)
+                return
             self.incoming[digest] = Copy(
                 path, stat.st_size, int(stat.st_mtime), mtime_ns=stat.st_mtime_ns
             )
@@ -275,10 +297,29 @@ class Deduper:
             duplicate_of=winner.file_id,
             original_path=str(winner.path),
         )
+        self._trash(path, relative, stat, file, digest, Disposition.duplicate, winner)
+
+    def _trash(
+        self,
+        path: Path,
+        relative: str,
+        stat: os.stat_result,
+        file: File | None,
+        digest: str,
+        disposition: Disposition,
+        winner: Copy | None,
+    ) -> None:
+        """Record the decision durably, then move the file to its trash bucket.
+
+        `winner` is the present original of a duplicate; a re-applied cleared
+        decision has none, because its bytes were permanently deleted.
+        """
+        bucket = TRASH_BUCKETS[disposition]
         if self.stats.dry_run:
-            fid = existing[0] if existing else -self.stats.seen
-            dest = self._destination(fid, relative)
-            print(f"DUPLICATE {path} -> {self.library / dest}")
+            fid = file.id if file and file.id else -self.stats.seen
+            dest = self._destination(fid, relative, bucket)
+            label = "DUPLICATE" if winner is not None else "CLEARED"
+            print(f"{label} {path} -> {self.library / dest}")
             return
 
         assert self.root.id is not None
@@ -292,8 +333,8 @@ class Deduper:
         file.size_bytes, file.mtime = stat.st_size, int(stat.st_mtime)
         file.last_seen_at = datetime.now(UTC)
         file.missing_since = None
-        file.disposition = Disposition.duplicate
-        file.duplicate_of_id = winner.file_id
+        file.disposition = disposition
+        file.duplicate_of_id = winner.file_id if winner is not None else None
         self.session.add(file)
         self.session.flush()
         entry = ensure_file_entry(self.session, file)
@@ -301,7 +342,7 @@ class Deduper:
         placement = Placement(
             file_id=file.id,
             entry_id=entry.id,
-            disposition=Disposition.duplicate,
+            disposition=disposition,
             kind="trash",
             root_id=self.root.id,
             root_path=str(self.base),
@@ -310,7 +351,7 @@ class Deduper:
             size_bytes=stat.st_size,
             mtime=int(stat.st_mtime),
             sha256=digest,
-            dest=self._destination(file.id, relative),
+            dest=self._destination(file.id, relative, bucket),
             settled=False,
         )
         # Durable recovery record exists even if the move or its bookkeeping fails.
@@ -318,7 +359,7 @@ class Deduper:
         check = check_placement(placement, self.library, set())
         if check.verdict != "ok":
             raise OSError(check.reason)
-        if not winner.present():
+        if winner is not None and not winner.present():
             raise OSError(
                 "original disappeared or changed before the duplicate could move"
             )
@@ -338,11 +379,11 @@ class Deduper:
             print(f"ERROR {path}: move failed; see its reorganize error in the catalog")
         self.session.commit()
 
-    def _destination(self, file_id: int, relative: str) -> str:
+    def _destination(self, file_id: int, relative: str, bucket: str) -> str:
         assert self.root.id is not None
         desired = str(
             desired_trash_path(
-                "duplicates",
+                bucket,
                 root_id=self.root.id,
                 root_path=str(self.base),
                 root_is_library=False,
@@ -394,7 +435,8 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
         print(
             f"{'dry run: ' if args.dry_run else ''}seen {stats.seen}, "
             f"hashed {stats.hashed} ({stats.bytes_read} bytes), "
-            f"duplicates {stats.duplicates}, survivors {stats.survivors}, "
+            f"duplicates {stats.duplicates}, cleared {stats.cleared}, "
+            f"survivors {stats.survivors}, "
             f"trashed {moves.trashed} "
             f"({moves.renamed} renamed, {moves.copied} copied), "
             f"errors {errors}"

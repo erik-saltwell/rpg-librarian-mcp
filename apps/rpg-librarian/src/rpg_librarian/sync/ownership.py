@@ -18,6 +18,12 @@ from ..db import readonly_connection
 from ..errors import UsageError
 from ..imports.transfer import file_hash
 from ..infrastructure.walk import is_filtered
+from ..model.ClearedContent import REJECTED_DISPOSITIONS
+from ..paths import TRASH_DIRNAME
+
+# Binding signature for content the library already rejected: confirmed against the
+# catalog (a trash row or a `clean` record), never against bytes on disk.
+DECLINED = "declined"
 
 
 def files_under(root: Path):
@@ -62,6 +68,19 @@ class Ownership:
             identity: Path(path)
             for identity, path in self.db.execute("SELECT id,path FROM root")
         }
+        library = self.db.execute(
+            "SELECT id FROM root WHERE kind='library' ORDER BY id LIMIT 1"
+        ).fetchone()
+        self.library_id: int | None = library[0] if library else None
+        # A catalog that has not yet been migrated simply has no clean records.
+        self.has_cleared = (
+            self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='cleared_content'"
+            ).fetchone()
+            is not None
+        )
+        self.declined_sizes: set[int] | None = None
         self.locations: dict[Path, tuple[int, int | None]] = {}
         self.verified: dict[Path, str] = {}
         self.safe_directories: dict[Path, bool] = {}
@@ -106,6 +125,8 @@ class Ownership:
     def confirm(self, binding: dict, size: int) -> Match | None:
         """Validate a known copy without building the local candidate inventory."""
         self.check_time()
+        if binding["signature"] == DECLINED:
+            return self.declined(binding["sha256"], size)
         root_id, file_id = binding["root_id"], binding["file_id"]
         path = Path(binding["local_path"])
         if file_id is not None:
@@ -223,7 +244,71 @@ class Ownership:
                 continue
         return None
 
+    def declined(self, digest: str, size: int) -> Match | None:
+        """Content the library rejected: same rule as quick-dedupe's trash join.
+
+        A live trash row counts (any disposition, excluding an inbox-style
+        duplicate with no original), and so do bytes `clean` already deleted.
+        Only the catalog is consulted; trash files may be gone from disk.
+        """
+        self.check_time()
+        if self.library_id is None:
+            return None
+        row = self.db.execute(
+            "SELECT id,relative_path FROM file WHERE sha256=? AND size_bytes=? "
+            "AND root_id=? AND missing_since IS NULL "
+            "AND substr(relative_path,1,?)=? "
+            "AND NOT (disposition='duplicate' AND duplicate_of_id IS NULL) "
+            "ORDER BY id LIMIT 1",
+            (
+                digest,
+                size,
+                self.library_id,
+                len(TRASH_DIRNAME) + 1,
+                TRASH_DIRNAME + "/",
+            ),
+        ).fetchone()
+        library = self.roots[self.library_id]
+        if row:
+            return Match(library / row[1], DECLINED, self.library_id, row[0])
+        if self.has_cleared:
+            cleared = self.db.execute(
+                "SELECT relative_path FROM cleared_content WHERE sha256=? "
+                "AND size_bytes=? AND disposition IN (?,?)",
+                (digest, size, *REJECTED_DISPOSITIONS),
+            ).fetchone()
+            if cleared:
+                return Match(library / cleared[0], DECLINED, self.library_id, None)
+        return None
+
+    def has_declined_size(self, size: int) -> bool:
+        if self.declined_sizes is None:
+            self.check_time()
+            self.declined_sizes = set()
+            if self.library_id is not None:
+                self.declined_sizes.update(
+                    r[0]
+                    for r in self.db.execute(
+                        "SELECT DISTINCT size_bytes FROM file WHERE root_id=? "
+                        "AND missing_since IS NULL AND sha256 IS NOT NULL "
+                        "AND substr(relative_path,1,?)=?",
+                        (self.library_id, len(TRASH_DIRNAME) + 1, TRASH_DIRNAME + "/"),
+                    )
+                )
+            if self.has_cleared:
+                self.declined_sizes.update(
+                    r[0]
+                    for r in self.db.execute(
+                        "SELECT DISTINCT size_bytes FROM cleared_content "
+                        "WHERE disposition IN (?,?)",
+                        REJECTED_DISPOSITIONS,
+                    )
+                )
+        return size in self.declined_sizes
+
     def has_candidates(self, size: int) -> bool:
+        if self.has_declined_size(size):
+            return True
         self.prepare()
         for path in self.by_size[size]:
             try:

@@ -12,12 +12,22 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy import case, delete, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, col, select
 
 from ..db import session_scope
 from ..errors import UsageError
-from ..model import Disposition, File, FolderJudgment, Pack, Root, RootKind
+from ..model import (
+    ClearedContent,
+    Disposition,
+    File,
+    FolderJudgment,
+    Pack,
+    Root,
+    RootKind,
+)
+from ..model.core import utc_now
 from ..observability import (
     FileTracker,
     log_call_fields,
@@ -29,6 +39,8 @@ from ..progress import track
 
 _BUCKETS = frozenset(TRASH_BUCKETS.values())
 _BATCH_SIZE = 256
+# Lower is a more deliberate decision about the content itself.
+_CLEAR_RANK = {"discard": 0, "superseded": 1, "unfiled": 2, "duplicate": 3}
 
 
 @dataclass(frozen=True)
@@ -135,6 +147,50 @@ def _kept(session: Session, file: File | None) -> bool:
 def _purge(session: Session, ids: list[int], pack_ids: set[int], stats: Stats) -> None:
     released = removed = packs_removed = 0
     if ids:
+        # Remember the rejected bytes before their rows go (and before the update
+        # below can blank a purged duplicate's hash), so source sync never
+        # mistakes them for new content once the trash is empty.
+        cleared = session.exec(
+            select(File, Pack)
+            .join(Pack, col(Pack.id) == col(File.pack_id), isouter=True)
+            .where(col(File.id).in_(ids), col(File.sha256).is_not(None))
+        ).all()
+        # One record per hash keeps the most deliberate decision among its copies,
+        # e.g. a discarded original outranks the duplicates that pointed to it.
+        # A pack member's decision is its pack's, not its own (ignored) value.
+        best: dict[str, tuple[int, str, str]] = {}
+        for row, pack in cleared:
+            digest, size, relative = row.sha256, row.size_bytes, row.relative_path
+            assert digest is not None
+            value = (pack.disposition if pack else row.disposition).value
+            if digest not in best or _CLEAR_RANK.get(value, 9) < _CLEAR_RANK.get(
+                best[digest][1], 9
+            ):
+                best[digest] = (size, value, relative)
+        for digest, (size, value, relative) in best.items():
+            previous = session.get(ClearedContent, digest)
+            if previous is not None and _CLEAR_RANK.get(
+                previous.disposition, 9
+            ) <= _CLEAR_RANK.get(value, 9):
+                continue
+            session.exec(
+                sqlite_insert(ClearedContent)
+                .values(
+                    sha256=digest,
+                    size_bytes=size,
+                    disposition=value,
+                    relative_path=relative,
+                    cleared_at=utc_now(),
+                )
+                .on_conflict_do_update(
+                    index_elements=["sha256"],
+                    set_={
+                        "disposition": value,
+                        "relative_path": relative,
+                        "cleared_at": utc_now(),
+                    },
+                )
+            )
         # A surviving copy must not remain an automatic duplicate of a deleted
         # original: reorganize would otherwise trash the last available copy.
         refs = session.exec(

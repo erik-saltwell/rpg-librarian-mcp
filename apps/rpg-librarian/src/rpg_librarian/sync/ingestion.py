@@ -17,7 +17,7 @@ from ..errors import UsageError
 from ..imports.state import State
 from ..imports.transfer import destination_path, file_hash
 from ..services.file_moves import rename_no_replace
-from .ownership import Match, Ownership
+from .ownership import DECLINED, Match, Ownership
 from .providers import Provider, RemoteFile
 
 
@@ -204,6 +204,7 @@ class Ingestion:
             classification_mode="full" if epoch else "incremental",
             ownership_reused=0,
             ownership_reclassified=0,
+            declined=0,
         )
         self.save()
         ownership = Ownership(catalog, self.inbox, set(), self.deadline)
@@ -235,6 +236,8 @@ class Ingestion:
                         )
                     self.result["owned"] += 1
                     self.result["ownership_reused"] += 1
+                    if match.signature == DECLINED:
+                        self.result["declined"] += 1
                     self.result["examined"] += 1
                     if self.result["examined"] % 100 == 0:
                         self.checkpoint()
@@ -274,10 +277,16 @@ class Ingestion:
                                 "source paused, progress saved, nothing admitted."
                             ) from None
                         continue
-                match = ownership.match(digest, item.size) if digest else None
+                match = None
+                if digest:
+                    match = ownership.match(digest, item.size) or ownership.declined(
+                        digest, item.size
+                    )
                 if match and digest:
                     self.remember_match(item, match, digest, epoch or now_epoch)
                     self.result["owned"] += 1
+                    if match.signature == DECLINED:
+                        self.result["declined"] += 1
                 else:
                     self.state.db.execute(
                         "DELETE FROM sync_ownership WHERE remote_id=? AND version=?",

@@ -18,4 +18,5 @@
 | RPG software product type | complete | [.work-items/rpg-software/](.work-items/rpg-software/) |
 | Sanitize library filenames | complete | [.work-items/sanitize-library-filenames/](.work-items/sanitize-library-filenames/) |
 | Recover nightly sync and improve source resilience | implementing | [.work-items/sync-source-resilience/](.work-items/sync-source-resilience/) |
+| Recognize trashed and cleared content in source sync | implementing | [.work-items/sync-trash-ownership/](.work-items/sync-trash-ownership/) |
 | Travel guide product type | complete | [.work-items/travel-guides/](.work-items/travel-guides/) |

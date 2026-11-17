@@ -243,6 +243,7 @@ def metrics(record: dict) -> list[str]:
             ("seen", "checked"),
             ("hashed", "hashed"),
             ("duplicates", "duplicates"),
+            ("cleared", "previously cleared"),
             ("trashed", "trashed"),
             ("survivors", "survivors"),
             ("already_cataloged_skipped", "already cataloged"),
