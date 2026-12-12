@@ -640,7 +640,8 @@ appears in the journal before the app starts, so no application email is sent fo
 that failure. App notification policies and the default 100-file threshold apply
 normally once the CLI starts. Sign in interactively before unattended operation.
 
-Long runs have no startup time limit. The same service cannot overlap itself; the
+A run is stopped after 12 hours (`TimeoutStartSec=12h`), so a hung run fails
+instead of blocking later nightly runs. The same service cannot overlap itself; the
 catalog lock also protects against simultaneous manual batch/sync jobs. Failed runs
 are not automatically retried in a loop. Output goes to the journal; application
 receipts remain in `~/data/rpg-librarian/logs/sync-sources/`.
