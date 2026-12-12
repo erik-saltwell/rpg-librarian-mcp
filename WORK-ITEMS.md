@@ -10,6 +10,7 @@
 | extract from brendan | complete | [.work-items/extract-from-brendan/](.work-items/extract-from-brendan/) |
 | Incremental source ownership classification | complete | [.work-items/incremental-source-classification/](.work-items/incremental-source-classification/) |
 | Library organization and cleanup skill | complete | [.work-items/library-organization-skill/](.work-items/library-organization-skill/) |
+| Adding local folders as sources | implementing | [.work-items/local-folder-sources/](.work-items/local-folder-sources/) |
 | Pack migration | complete | [.work-items/pack-migration/](.work-items/pack-migration/) |
 | Per-pack Google lookup for asset media | complete | [.work-items/per-pack-google-lookup/](.work-items/per-pack-google-lookup/) |
 | Move process-batch shell script to a CLI command | complete | [.work-items/process-batch-cli/](.work-items/process-batch-cli/) |
