@@ -48,6 +48,7 @@ from ..error_rows import clear_error, record_error
 from ..errors import UsageError
 from ..infrastructure.isolated_worker import IsolatedWorkerPool, WorkerPool
 from ..infrastructure.walk import walk_files
+from ..intake import known_sources, source_for
 from ..membership import join, own_entry
 from ..metadata.extractors import generate_extractor
 from ..metadata.extractors.pdf_extractor import PdfExtractor
@@ -142,10 +143,18 @@ class ScanStats:
 
 
 class Scanner:
-    def __init__(self, session: Session, pool: WorkerPool, force: bool) -> None:
+    def __init__(
+        self,
+        session: Session,
+        pool: WorkerPool,
+        force: bool,
+        known_sources: frozenset[str] = frozenset(),
+    ) -> None:
         self.session = session
         self.pool = pool
         self.force = force
+        # Names that identify an intake by the first inbox folder; see `intake`.
+        self.known_sources = known_sources
         self.stats = ScanStats()
         # The current file's temporary copy and its real path, so error text can
         # name the file on the share instead of a throwaway local path.
@@ -343,7 +352,15 @@ class Scanner:
     def _new_row(self, root: Root, relative: str, size: int, mtime: int) -> File:
         assert root.id is not None
         return File(
-            root_id=root.id, relative_path=relative, size_bytes=size, mtime=mtime
+            root_id=root.id,
+            relative_path=relative,
+            size_bytes=size,
+            mtime=mtime,
+            source=source_for(
+                staging=root.kind is RootKind.staging,
+                relative_path=relative,
+                known=self.known_sources,
+            ),
         )
 
     def _reset_judgment(self, file: File) -> None:
@@ -680,7 +697,12 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
                     raise UsageError(f"{wanted} is not a registered root.")
 
             root_paths = [root.path for root in roots]  # read while the session is open
-            scanner = Scanner(session, pool, force=args.force)
+            scanner = Scanner(
+                session,
+                pool,
+                force=args.force,
+                known_sources=known_sources(catalog_path),
+            )
             scanner.library_root_id = library.id
             listings = {root.id: scanner.collect(root) for root in roots}
             total = sum(len(listing) for listing in listings.values() if listing)

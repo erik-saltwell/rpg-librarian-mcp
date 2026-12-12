@@ -20,6 +20,7 @@ from ..db import session_scope
 from ..entries import ensure_file_entry
 from ..errors import UsageError
 from ..infrastructure.walk import is_filtered
+from ..intake import known_sources, source_for
 from ..model import ClearedContent, Disposition, File, Root, RootKind
 from ..model.ClearedContent import REJECTED_DISPOSITIONS
 from ..observability import (
@@ -99,9 +100,11 @@ class Deduper:
         library: Root,
         roots: dict[int, Root],
         dry_run: bool,
+        known_sources: frozenset[str] = frozenset(),
     ) -> None:
         assert root.id is not None and library.id is not None
         self.session = session
+        self.known_sources = known_sources
         self.root = root
         self.library_root = library
         self.base = Path(root.path)
@@ -328,6 +331,9 @@ class Deduper:
             relative_path=relative,
             size_bytes=stat.st_size,
             mtime=int(stat.st_mtime),
+            source=source_for(
+                staging=True, relative_path=relative, known=self.known_sources
+            ),
         )
         file.sha256 = digest
         file.size_bytes, file.mtime = stat.st_size, int(stat.st_mtime)
@@ -415,7 +421,14 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
             raise UsageError(
                 "--root must be a registered staging root. Run add-source PATH first."
             )
-        deduper = Deduper(session, root, library, roots, args.dry_run)
+        deduper = Deduper(
+            session,
+            root,
+            library,
+            roots,
+            args.dry_run,
+            known_sources(catalog_path),
+        )
         paths = _collect(wanted)
         if getattr(args, "batch_mode", False):
             # Reruns leave scanned survivors in the inbox. Standalone quick-dedupe

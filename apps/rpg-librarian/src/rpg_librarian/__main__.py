@@ -9,9 +9,11 @@ from .commands import (
     add_source,
     clean,
     enrich,
+    export,
     find_packs,
     imports,
     init,
+    intake,
     library_stats,
     process_batch,
     quick_dedupe,
@@ -60,6 +62,8 @@ _VERBS = {
     "list-types": "Product types with counts.",
     "list-lines": "Product lines with aliases.",
     "reorganize": "Make the share match the catalog.",
+    "export": "Copy filed library files to a folder, each file once per folder.",
+    "intake": "List, declare or backfill the names that record where files came from.",
     "sanitize-filenames": "Preview or apply library filename cleanup.",
     "serve": "Run the MCP server on stdio.",
 }
@@ -103,6 +107,8 @@ _HANDLERS: dict[str, Handler] = {
     "list-types": tools.list_types,
     "list-lines": tools.list_lines,
     "reorganize": reorganize.run,
+    "export": export.run,
+    "intake": intake.run,
     "sanitize-filenames": sanitize_filenames.run,
     "serve": serve.run,
 }
@@ -311,6 +317,39 @@ def build_parser() -> argparse.ArgumentParser:
         "--limit",
         type=int,
         help="Move at most this many files; skip the sweep of empty staging folders.",
+    )
+    ex = verbs["export"]
+    ex.add_argument("destination", type=Path, help="The folder to copy files into.")
+    ex.add_argument(
+        "--source", help="Only files from this intake (e.g. a sync source)."
+    )
+    ex.add_argument(
+        "--since",
+        help="Only files first seen at or after this ISO date/time (local time).",
+    )
+    ex.add_argument(
+        "--type",
+        dest="product_type",
+        help="Only this product type (top-level library folder); it is left out "
+        "of the copied paths.",
+    )
+    ex.add_argument(
+        "--all",
+        action="store_true",
+        help="Allow an export with neither --source nor --since.",
+    )
+    ex.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="List what would be copied, and change nothing.",
+    )
+    it = verbs["intake"]
+    it.add_argument("action", choices=["list", "add", "remove", "backfill"])
+    it.add_argument("name", nargs="?", help="The intake name (add, remove).")
+    it.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="backfill: count the files that would be marked, and change nothing.",
     )
     cleanup = verbs["sanitize-filenames"]
     mode = cleanup.add_mutually_exclusive_group()

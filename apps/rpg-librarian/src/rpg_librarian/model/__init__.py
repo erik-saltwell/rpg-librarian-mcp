@@ -8,6 +8,7 @@ from .DtrpgResult import DtrpgResult
 from .Entry import Entry
 from .EntryType import EntryType
 from .Error import Error
+from .ExportRecord import ExportRecord
 from .File import File
 from .FileMetadata import FileMetadata
 from .FileText import FileText
@@ -50,6 +51,7 @@ __all__ = [
     "Error",
     "EvidenceBase",
     "EvidenceFields",
+    "ExportRecord",
     "File",
     "FileEvidenceBase",
     "FileMetadata",

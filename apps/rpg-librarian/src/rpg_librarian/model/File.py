@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Column, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, ForeignKey, String, UniqueConstraint
 from sqlmodel import Field
 
 from rpg_librarian_tools.files import MediaType
@@ -74,6 +74,14 @@ class File(EntityBase, table=True):
         sa_column=Column(
             ForeignKey("file.id", ondelete="SET NULL"), nullable=True, index=True
         ),
+    )
+
+    # The intake that first brought this file in: a sync source or declared intake
+    # name, else `manual`. Set when the row is created and never changed; the intake
+    # time is `created_at`. See `rpg_librarian.intake`.
+    source: str = Field(
+        default="manual",
+        sa_column=Column(String, nullable=False, index=True, server_default="manual"),
     )
 
     missing_since: datetime | None = Field(default=None, sa_type=UTCDateTime)

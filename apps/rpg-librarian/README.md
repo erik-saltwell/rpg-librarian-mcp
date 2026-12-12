@@ -660,3 +660,40 @@ systemctl --user start rpg-librarian-sync.service
 # Disable future scheduled runs (does not stop an active run):
 systemctl --user disable --now rpg-librarian-sync.timer
 ```
+
+## Intake sources and exporting
+
+Every file records the intake that first brought it in (`file.source`), set once when
+scan or quick-dedupe creates its catalog row and kept when the file later moves. Its
+intake time is the row's `created_at`. A file found below `inbox/<name>/` gets `<name>`
+when that name is a registered sync source (sources publish into `inbox/<source>/`) or
+a declared intake name. Everything else, including files at the inbox root and folders
+dropped by hand, is `manual`.
+
+```bash
+rpg-librarian intake add mouse          # files scanned below inbox/mouse/ get "mouse"
+rpg-librarian intake list               # names and file counts by source
+rpg-librarian intake backfill --dry-run # mark manual files bound in sync journals
+rpg-librarian intake remove mouse       # recorded files keep their source
+```
+
+`export` copies kept library files to a destination folder, each file at most once per
+destination. It considers only files that are filed and already placed by
+`reorganize`; a file waiting for placement or review is skipped without a record and
+is exported by a later run. The copy keeps the library folder hierarchy, without the
+type folder when `--type` is given. Each copy is written to a temporary name, verified
+against the catalog's SHA-256 and recorded in `export_record` as soon as it completes.
+Records, not the destination's contents, decide what is still to export, so clearing
+the destination after uploading it never causes a re-export. Content already exported
+to the destination from another file row is not copied again, and an existing different
+file is never overwritten.
+
+```bash
+rpg-librarian export /phinneas/rpg/outbox/brendan --source mouse --type games --dry-run
+rpg-librarian export /phinneas/rpg/outbox/brendan --source mouse --type games
+rpg-librarian export OUT --since 2026-12-01T00:00   # local time unless a zone is given
+```
+
+`--source` or `--since` is required (or `--all`) so an unfiltered export cannot happen
+by accident. The destination must not overlap a registered root. A non-dry run takes
+the catalog orchestration lock, so it cannot run during a batch or source sync.
