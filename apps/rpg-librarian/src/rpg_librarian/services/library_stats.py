@@ -91,19 +91,39 @@ def library_counts(catalog: Path):
     return sum(files for _, _, files in by_type), by_type, by_month, first_seen or "n/a"
 
 
+def _field(source: dict, name: str, old: str | None = None):
+    """A receipt counter; receipts before the shared vocabulary used `old`."""
+    value = source.get(name)
+    return source.get(old) if value is None and old is not None else value
+
+
+def _hashed(source: dict, unit: str):
+    """Library candidates plus, for an in-place source, its own files."""
+    parts = [
+        _field(source, f"hashed_{unit}", f"local_hashed_{unit}"),
+        source.get(f"source_hashed_{unit}"),
+    ]
+    present = [part for part in parts if isinstance(part, int)]
+    return sum(present) if present else None
+
+
+# One vocabulary for every source type; see the footnote in `sync_tables`.
 COLUMNS = [
     ("Started", lambda s: _local(s.get("started_at"))),
     ("Outcome", lambda s: s.get("outcome", "—")),
     ("Duration", lambda s: _duration(s.get("started_at"), s.get("finished_at"))),
-    ("Remote files", lambda s: _n(s.get("observed"))),
-    ("Ownership reused", lambda s: _n(s.get("ownership_reused"))),
-    ("Ownership re-checked", lambda s: _n(s.get("ownership_reclassified"))),
-    ("Downloaded files", lambda s: _n(s.get("downloaded_files"))),
-    ("Downloaded GB", lambda s: _gb(s.get("downloaded_bytes"))),
-    ("Local files hashed", lambda s: _n(s.get("local_hashed_files"))),
-    ("Local GB hashed", lambda s: _gb(s.get("local_hashed_bytes"))),
-    ("New files found", lambda s: _n(s.get("pending"))),
-    ("Published to inbox", lambda s: _n(s.get("published"))),
+    ("Seen", lambda s: _n(_field(s, "seen", "observed"))),
+    ("Proofs reused", lambda s: _n(s.get("ownership_reused"))),
+    ("Re-checked", lambda s: _n(s.get("ownership_reclassified"))),
+    ("Hashed files", lambda s: _n(_hashed(s, "files"))),
+    ("Hashed GB", lambda s: _gb(_hashed(s, "bytes"))),
+    ("Fetched files", lambda s: _n(_field(s, "fetched_files", "downloaded_files"))),
+    ("Fetched GB", lambda s: _gb(_field(s, "fetched_bytes", "downloaded_bytes"))),
+    ("New files", lambda s: _n(_field(s, "new_files", "pending"))),
+    ("Published", lambda s: _n(s.get("published"))),
+]
+# Only meaningful for sources reached over the network.
+ONEDRIVE_COLUMNS = [
     ("Requests", lambda s: _n(s.get("request_attempts"))),
     ("Retries", lambda s: _n(s.get("retry_events"))),
 ]
@@ -130,23 +150,32 @@ def sync_tables(logs: Path, now: datetime) -> list[str]:
     lines = []
     for name in sorted(runs):
         rows = sorted(runs[name], key=lambda s: s.get("started_at") or "", reverse=True)
+        # Receipts from before sources recorded their provider were all OneDrive.
+        columns = COLUMNS + (
+            ONEDRIVE_COLUMNS
+            if any(s.get("provider", "onedrive") == "onedrive" for s in rows)
+            else []
+        )
         lines += [
             f"### {name}",
             "",
-            "| " + " | ".join(c for c, _ in COLUMNS) + " |",
+            "| " + " | ".join(c for c, _ in columns) + " |",
             "|"
-            + "|".join("---" if i < 2 else "---:" for i in range(len(COLUMNS)))
+            + "|".join("---" if i < 2 else "---:" for i in range(len(columns)))
             + "|",
         ]
-        lines += ["| " + " | ".join(f(s) for _, f in COLUMNS) + " |" for s in rows]
+        lines += ["| " + " | ".join(f(s) for _, f in columns) + " |" for s in rows]
         lines.append("")
     lines += [
-        "Remote files are everything the source lists. Ownership reused files were "
-        "matched from saved proofs; re-checked files needed a fresh comparison, and "
-        "some of those had to be downloaded just to hash them. New files found is "
-        "what remained after matching; above the threshold, a run stops for manual "
-        "approval and publishes nothing. Many downloads with nothing published "
-        "means the run is spending bandwidth on checking, not on new content.",
+        "Seen is every file the source lists. Proofs reused were matched from saved "
+        "proofs; re-checked files needed a fresh comparison. Hashed counts files "
+        "read to prove their content: library copies, plus a local source's own "
+        "files, which are hashed where they sit. Fetched is what was brought local: "
+        "downloads for OneDrive, copies into the inbox for a local folder. New "
+        "files is what remained after matching; above the threshold, a run stops "
+        "for manual approval and publishes nothing. Many fetched files with nothing "
+        "published means the run is spending its time on checking, not on new "
+        "content. Requests and retries apply to OneDrive sources only.",
     ]
     return lines
 

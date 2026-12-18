@@ -440,9 +440,10 @@ The catalog needs a reachable library and a registered staging inbox (`add-sourc
 Download sources are separate named remote folders. A source has a stable lowercase
 name, provider, account profile, remote folder identity and enabled flag. Source
 names form local inbox namespaces; they are not product lines. Multiple folders can
-share an authenticated account. OneDrive is implemented; the provider boundary owns
-observation, version validation and downloading so future adapters can reuse the
-same admission, copy, recovery and processing logic.
+share an authenticated account. OneDrive and local folders (see below) are
+implemented. The provider boundary owns observation, version validation and
+downloading, so adapters share the same admission, copy, recovery and processing
+logic.
 
 ```bash
 # First folder on an account; IDs/cache defaults may come from the existing .env.
@@ -467,6 +468,43 @@ and never prompt. `doctor` checks source access and saves metadata observation,
 without copying, running an agent, or sending email. The application loads its
 existing `.env`; inherited environment variables take precedence. No token contents
 or signed download URLs are stored in source definitions or notifications.
+
+### Local folder sources
+
+A source can also be a folder on a local drive, such as a download client's
+`complete` folder. It works like a OneDrive source from discovery to processing,
+with three differences:
+
+- **Hashed in place, copied once.** Files are listed by path, size and modification
+  time each run. A file's content is read only when its version is new or changed and
+  a hash is needed, either to match it against the library or to publish it. Hashes
+  are kept as the source's proofs in its journal (`imports/<name>.sqlite3`), keyed by
+  path, size and modification time. Device and inode numbers aren't used, because
+  they can change when a removable drive is remounted. Admitted files are copied
+  straight from the folder into `inbox/<name>/` and verified there. Nothing passes
+  through `imports/cache`, and `--max-cache-bytes` doesn't apply.
+- **Pinned to its drive.** Registration requires the folder to be on a mounted
+  filesystem other than `/` that has a UUID, and records that UUID. Every run checks
+  it before anything else. A missing folder, a folder on the root filesystem (an
+  empty mount point left by an unmounted drive), or a different drive at the same
+  path makes the source fail with an email that says which. It is never treated as
+  "no new files". If the drive is replaced or reformatted, run `sync-source add`
+  again with the same name and path to re-pin it. The source's journal and proofs
+  are kept.
+- **Read only.** The folder is never written to, and files are never moved, so a
+  download client can keep seeding them. Dotfiles, dot-folders (including macOS
+  `._*` files) and symbolic links are skipped, as in every other listing.
+
+```bash
+rpg-librarian sync-source add mouse --catalog /path/to/catalog.db \
+  --provider local --path "/media/me/Extreme SSD/torrents/complete"
+rpg-librarian sync-source doctor mouse --catalog /path/to/catalog.db  # lists, reads nothing
+```
+
+A local source needs no `auth`. Its first run after registration hashes every file
+that has a same-size candidate in the library. With a large folder that may take
+longer than the `--max-seconds` budget. The run then pauses and resumes on later
+nights from its saved proofs, or you can run it once by hand with a larger budget.
 
 ### Running and admission
 
@@ -536,10 +574,30 @@ retains completed links and resumes its original reconciliation checkpoint. Its
 completion time advances only after classification finishes without unresolved
 files. OneDrive delta discovery remains independent of this ownership reconciliation.
 
-The run summary reports `classification_mode`, `ownership_reused`,
-`ownership_reclassified`, `local_inventory_built`, `local_candidates_indexed`,
-`local_hashed_bytes` and `classification_seconds`, so a quiet run's remaining cost
-can be distinguished from initial matching and changed-file work.
+Saved file signatures (inode, size, modification and change times) are compared
+without the device number. An on-demand network mount such as the autofs CIFS share
+gets a new device number on every remount. Comparing it would make every library
+file look changed afterwards and re-hash all of them over the network.
+
+Each source's run summary uses one vocabulary, whatever the provider:
+
+- `seen`: files the source lists.
+- `ownership_reused` and `ownership_reclassified`: files matched from saved proofs,
+  and files that needed a fresh comparison.
+- `hashed_files` and `hashed_bytes`: library and inbox copies read to prove their
+  content.
+- `source_hashed_files` and `source_hashed_bytes`: a local source's own files, hashed
+  where they sit.
+- `fetched_files` and `fetched_bytes`: content brought local. That's downloads for
+  OneDrive and copies into the inbox for a local folder.
+- `new_files` and `published`: files found to be new, and files placed in the inbox.
+
+It also reports `provider`, `classification_mode`, `local_inventory_built`,
+`local_candidates_indexed` and `classification_seconds`, plus OneDrive request and
+retry counts. Together these separate a quiet run's remaining cost from initial
+matching and changed-file work. Summaries written before December 2026 used
+`observed`, `downloaded_*`, `local_hashed_*` and `pending`. `library-stats.md` reads
+both sets of names.
 
 Underscore folders/descendants, root organizing catalogs, `_index.md` and remote
 shortcuts retain the OneDrive discovery exclusions. Hidden and agent-context paths

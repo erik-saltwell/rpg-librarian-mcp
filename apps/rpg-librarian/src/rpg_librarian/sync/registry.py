@@ -113,7 +113,7 @@ class Registry:
             "drive": drive,
             "folder": folder,
         }
-        if previous and any(previous[k] != v for k, v in identity.items()):
+        if previous and any(previous.get(k) != v for k, v in identity.items()):
             raise UsageError(
                 "Registered source identity cannot change; choose a new source name."
             )
@@ -139,3 +139,27 @@ class Registry:
             ),
         }
         self.save()
+
+    def add_local(self, name: str, *, path: str, filesystem_uuid: str) -> bool:
+        """Register a local folder source; True when an existing one was re-pinned.
+
+        The folder path is the source's identity and cannot change. The filesystem
+        UUID is a guard, not identity: registering the same path again on a
+        replaced or reformatted drive re-pins it.
+        """
+        valid_name(name)
+        previous = self.data["sources"].get(name)
+        if previous and (
+            previous.get("provider") != "local" or previous.get("path") != path
+        ):
+            raise UsageError(
+                "Registered source identity cannot change; choose a new source name."
+            )
+        self.data["sources"][name] = {
+            "provider": "local",
+            "path": path,
+            "filesystem_uuid": filesystem_uuid,
+            "enabled": previous.get("enabled", True) if previous else True,
+        }
+        self.save()
+        return bool(previous) and previous.get("filesystem_uuid") != filesystem_uuid

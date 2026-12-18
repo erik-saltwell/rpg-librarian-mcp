@@ -177,7 +177,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["list", "add", "enable", "disable", "auth", "doctor", "status"],
     )
     registry.add_argument("name", nargs="?")
-    registry.add_argument("--provider", choices=["onedrive"], default="onedrive")
+    registry.add_argument(
+        "--provider", choices=["onedrive", "local"], default="onedrive"
+    )
+    registry.add_argument(
+        "--path", type=Path, help="Local sources: the folder to sync from."
+    )
     registry.add_argument("--account", help="Reusable account profile name.")
     registry.add_argument("--drive-id")
     registry.add_argument("--folder-id")

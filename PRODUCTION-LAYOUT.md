@@ -102,7 +102,17 @@ the timer becomes active again. The service runs from `~/data/rpg-librarian`:
 ```
 
 There is no `--source` restriction in the service: it processes all enabled registered
-sources serially. Recent production receipts show the `brendan` source.
+sources serially, in name order. Recent production receipts show the `brendan`
+source.
+
+Sources can be OneDrive folders or local folders. A local-folder source named `mouse`
+is planned, for the qbittorrent-nox `complete` folder at
+`/media/eriksalt/Extreme SSD/torrents/complete` (exFAT, filesystem UUID
+`6E1D-D2F6`). The code supports it, but as of 2026-12-12 it is not registered.
+Registering it with `sync-source add mouse --provider local --path ...` adds it to
+the nightly run after `brendan`. A local source is pinned to its drive's UUID and
+fails with an email whenever that drive isn't mounted at 03:00. See the application
+README, "Local folder sources".
 
 Before starting, the service resolves the automount, checks that the inbox is on a
 CIFS filesystem, and checks that it is writable. It uses a private file creation

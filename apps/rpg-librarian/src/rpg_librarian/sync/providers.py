@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import stat
+import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -17,6 +21,7 @@ from ..errors import UsageError
 from ..imports.auth import TokenProvider
 from ..imports.discovery import content_version, discover
 from ..imports.state import State
+from ..imports.transfer import destination_path
 from ..infrastructure.walk import is_filtered
 from .registry import Registry
 
@@ -37,6 +42,19 @@ class Provider(Protocol):
     def validate(self, item: RemoteFile) -> None: ...
     def download(self, item: RemoteFile, destination: Path) -> str: ...
     def close(self) -> None: ...
+
+
+class InPlaceProvider(Provider, Protocol):
+    """Optional capability: content readable where it sits (`in_place` is True).
+
+    The engine then proves files with `hash` and publishes straight from `path`
+    instead of staging downloads.
+    """
+
+    in_place: bool
+
+    def path(self, item: RemoteFile) -> Path: ...
+    def hash(self, item: RemoteFile) -> str: ...
 
 
 class OneDriveProvider:
@@ -165,7 +183,185 @@ class OneDriveProvider:
         self.client.close()
 
 
-PROVIDERS = {"onedrive": OneDriveProvider}
+class SourceUnavailable(UsageError):
+    """A local source folder is missing or not on its registered drive.
+
+    Deliberately not retryable: the sync run marks the source failed and the failure
+    email names the reason, so a missing drive is never mistaken for a night with no
+    new files. At the command line it is reported as a plain error.
+    """
+
+
+def filesystem_identity(path: Path) -> dict:
+    """The mounted filesystem holding `path`: its mount target, UUID and type."""
+    try:
+        output = subprocess.run(
+            ["findmnt", "--json", "--output", "TARGET,UUID,FSTYPE", "--target", path],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout
+        systems = json.loads(output).get("filesystems") or []
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise SourceUnavailable(
+            f"Could not identify the filesystem holding {path} "
+            f"({type(error).__name__})."
+        ) from None
+    if not systems:
+        raise SourceUnavailable(f"No mounted filesystem holds {path}.")
+    found = systems[0]
+    return {
+        "target": found.get("target"),
+        "uuid": found.get("uuid"),
+        "fstype": found.get("fstype"),
+    }
+
+
+def check_drive(path: Path, expected_uuid: str | None) -> dict:
+    """Require `path` on a mounted, identifiable filesystem other than `/`.
+
+    With `expected_uuid`, that filesystem must also be the registered one.
+    """
+    if not path.is_dir():
+        raise SourceUnavailable(
+            f"Source folder {path} is missing; is its drive mounted?"
+        )
+    found = filesystem_identity(path)
+    if found["target"] == "/":
+        raise SourceUnavailable(
+            f"Source folder {path} is on the root filesystem, not on its own drive; "
+            "the drive is probably not mounted and an empty mount point was left "
+            "behind."
+        )
+    if not found["uuid"]:
+        raise SourceUnavailable(
+            f"The filesystem holding {path} ({found['target']}) has no UUID, so the "
+            "source cannot be pinned to it."
+        )
+    if expected_uuid is not None and found["uuid"] != expected_uuid:
+        raise SourceUnavailable(
+            f"Source folder {path} is on filesystem {found['uuid']} mounted at "
+            f"{found['target']}, not on the registered drive {expected_uuid}. If the "
+            "drive was replaced or reformatted, register the source again."
+        )
+    return found
+
+
+def local_version(observed: os.stat_result) -> str:
+    """Content version from size and modification time.
+
+    Not device or inode numbers, which can change when a removable drive is
+    remounted, and not ctime, which changes on renames.
+    """
+    return hashlib.sha256(
+        f"{observed.st_size}:{observed.st_mtime_ns}".encode()
+    ).hexdigest()
+
+
+class LocalFolderProvider:
+    """A folder on a local drive, pinned to that drive's filesystem UUID.
+
+    Identity is the path below the folder. Content is proven by hashing a file where
+    it sits (`hash`) and published by copying straight from `path`, so nothing is
+    staged first (`in_place`). The folder is only ever read.
+    """
+
+    in_place = True
+
+    def __init__(
+        self,
+        registry: Registry,
+        source: dict,
+        state: State,
+        deadline: float,
+        diagnostic: Callable[[dict], None] | None = None,
+    ):
+        self.root = Path(source["path"])
+        self.deadline = deadline
+        self.filesystem = check_drive(self.root, source["filesystem_uuid"])
+
+    def check_time(self) -> None:
+        if time.monotonic() >= self.deadline:
+            raise SourceBudgetExceeded("Source time budget reached; progress saved.")
+
+    def observe(self) -> list[RemoteFile]:
+        def fail(error: OSError) -> None:
+            raise error  # an unreadable folder must not look like an empty one
+
+        items = []
+        for directory, dirs, files in os.walk(self.root, onerror=fail):
+            self.check_time()
+            base = Path(directory)
+            # Same filter as every other listing: dotfiles and dot-folders (such as
+            # macOS `._*` files) are never offered. Prune folders, never follow links.
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if not is_filtered(Path(d)) and not (base / d).is_symlink()
+            )
+            for name in sorted(files):
+                if is_filtered(Path(name)):
+                    continue
+                path = base / name
+                observed = path.lstat()
+                if not stat.S_ISREG(observed.st_mode):
+                    continue  # symlinks, sockets and the like
+                relative = path.relative_to(self.root).as_posix()
+                items.append(
+                    RemoteFile(
+                        relative, local_version(observed), relative, observed.st_size
+                    )
+                )
+        return sorted(items, key=lambda item: item.path)
+
+    def path(self, item: RemoteFile) -> Path:
+        return destination_path(self.root, item.path)
+
+    def validate(self, item: RemoteFile) -> None:
+        self.check_time()
+        try:
+            observed = self.path(item).lstat()
+        except FileNotFoundError:
+            raise RuntimeError(
+                f"Source file {item.path} disappeared; retry discovery on the next run."
+            ) from None
+        if (
+            not stat.S_ISREG(observed.st_mode)
+            or observed.st_size != item.size
+            or local_version(observed) != item.version
+        ):
+            raise RuntimeError(
+                f"Source file {item.path} changed; retry discovery on the next run."
+            )
+
+    def hash(self, item: RemoteFile) -> str:
+        """SHA-256 of the file where it sits, checked unchanged before and after."""
+        self.validate(item)
+        with self.path(item).open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        self.validate(item)
+        return digest
+
+    def download(self, item: RemoteFile, destination: Path) -> str:
+        """A verified copy; the engine uses `path` and `hash` instead (`in_place`)."""
+        self.validate(item)
+        digest = hashlib.sha256()
+        with self.path(item).open("rb") as reader, destination.open("wb") as writer:
+            while chunk := reader.read(1024 * 1024):
+                digest.update(chunk)
+                writer.write(chunk)
+        self.validate(item)
+        return digest.hexdigest()
+
+    def close(self) -> None:
+        pass
+
+
+PROVIDERS: dict[str, type[OneDriveProvider] | type[LocalFolderProvider]] = {
+    "onedrive": OneDriveProvider,
+    "local": LocalFolderProvider,
+}
 
 
 def open_provider(

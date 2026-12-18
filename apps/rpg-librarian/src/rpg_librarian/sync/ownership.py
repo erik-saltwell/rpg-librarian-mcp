@@ -46,6 +46,29 @@ def signature(path: Path, observed: os.stat_result | None = None) -> str:
     )
 
 
+def same_file(stored: str, current: str) -> bool:
+    """Whether a saved signature still describes the file, ignoring its device.
+
+    Signatures are `[dev, ino, size, mtime_ns, ctime_ns]`. A network share mounted on
+    demand (autofs, CIFS) gets a new anonymous device number on every remount while
+    inode, size and times stay the same; comparing the device would treat every file
+    as changed after each remount and re-hash it. Inode, size and both times still
+    change whenever the content can have changed.
+    """
+    if stored == current:
+        return True
+    try:
+        before, after = json.loads(stored), json.loads(current)
+    except ValueError:
+        return False
+    return (
+        isinstance(before, list)
+        and isinstance(after, list)
+        and len(before) == len(after) == 5
+        and before[1:] == after[1:]
+    )
+
+
 @dataclass(frozen=True)
 class Match:
     path: Path
@@ -149,7 +172,7 @@ class Ownership:
             if observed is None or observed.st_size != size:
                 return None
             before = signature(path, observed)
-            if before == binding["signature"]:
+            if same_file(binding["signature"], before):
                 self.verified[path] = before
             elif self.digest(path) != binding["sha256"]:
                 return None
@@ -212,7 +235,7 @@ class Ownership:
         stored = self.cache.execute(
             "SELECT signature,sha256 FROM digest WHERE path=?", (str(path),)
         ).fetchone()
-        if stored and stored[0] == before:
+        if stored and same_file(stored[0], before):
             self.verified[path] = before
             return stored[1]
         value = file_hash(path)

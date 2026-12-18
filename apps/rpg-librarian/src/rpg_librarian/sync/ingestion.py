@@ -8,6 +8,7 @@ import shutil
 import time
 import uuid
 from pathlib import Path
+from typing import cast
 
 from rpg_librarian_tools.errors import SourceBudgetExceeded
 from rpg_librarian_tools.onedrive import TRANSIENT, GraphError
@@ -17,8 +18,8 @@ from ..errors import UsageError
 from ..imports.state import State
 from ..imports.transfer import destination_path, file_hash
 from ..services.file_moves import rename_no_replace
-from .ownership import DECLINED, Match, Ownership
-from .providers import Provider, RemoteFile
+from .ownership import DECLINED, Match, Ownership, same_file
+from .providers import InPlaceProvider, Provider, RemoteFile
 
 
 class Ingestion:
@@ -40,12 +41,17 @@ class Ingestion:
             deadline,
         )
         self.result, self.save = result, save
+        # An in-place provider (a local folder) proves content by hashing files where
+        # they sit and publishes straight from them, so it never stages a copy.
+        self.in_place = bool(getattr(provider, "in_place", False))
+        self.proofs_since_checkpoint = 0
         self.cache = state.directory / "cache" / name
-        self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Downloads run in the coordinator, so under its catalog lock any partial
-        # here belongs to a dead run. Do not let changed versions leak disk space.
-        for partial in self.cache.glob("*.part"):
-            partial.unlink()
+        if not self.in_place:
+            self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Downloads run in the coordinator, so under its catalog lock any partial
+            # here belongs to a dead run. Do not let changed versions leak disk space.
+            for partial in self.cache.glob("*.part"):
+                partial.unlink()
         if state.get("sync_schema_version", 1) != 1:
             raise UsageError("Source sync journal requires a different app version.")
         state.set("sync_schema_version", 1)
@@ -149,12 +155,47 @@ class Ingestion:
                 "INSERT OR REPLACE INTO sync_content VALUES(?,?,?)",
                 (item.identity, item.version, computed),
             )
-            self.result["downloaded_files"] += 1
-            self.result["downloaded_bytes"] += item.size
+            self.result["fetched_files"] += 1
+            self.result["fetched_bytes"] += item.size
             self.checkpoint()
             return path, computed
         finally:
             partial.unlink(missing_ok=True)
+
+    def prove(self, item: RemoteFile) -> str:
+        """The SHA-256 of a source file version not yet proven, recorded as a proof.
+
+        A downloading provider proves by staging a verified download; an in-place
+        provider hashes the file where it sits.
+        """
+        if not self.in_place:
+            return self.download(item)[1]
+        self.check_time()
+        self.result["current_item"] = item.record()
+        assert self.provider is not None
+        digest = cast(InPlaceProvider, self.provider).hash(item)
+        known = self.proof(item)
+        if known and known != digest:
+            raise RuntimeError(
+                "Source returned different bytes for a previously verified content "
+                "version."
+            )
+        self.state.db.execute(
+            "INSERT OR REPLACE INTO sync_content VALUES(?,?,?)",
+            (item.identity, item.version, digest),
+        )
+        self.result["source_hashed_files"] = (
+            self.result.get("source_hashed_files", 0) + 1
+        )
+        self.result["source_hashed_bytes"] = (
+            self.result.get("source_hashed_bytes", 0) + item.size
+        )
+        # Commit proofs regularly: a large first run spans several budgeted nights.
+        self.proofs_since_checkpoint += 1
+        if self.proofs_since_checkpoint >= 50:
+            self.proofs_since_checkpoint = 0
+            self.checkpoint()
+        return digest
 
     def remember_match(
         self, item: RemoteFile, match: Match, digest: str, reconciled_at: float
@@ -194,11 +235,11 @@ class Ingestion:
         }
         self.result.update(
             phase="classification",
-            observed=len(items),
+            seen=len(items),
             examined=0,
             owned=0,
-            pending=None,
-            pending_so_far=0,
+            new_files=None,
+            new_so_far=0,
             unresolved=0,
             unresolved_items=[],
             classification_mode="full" if epoch else "incremental",
@@ -227,7 +268,7 @@ class Ingestion:
                 if match and binding:
                     if (
                         str(match.path) != binding["local_path"]
-                        or match.signature != binding["signature"]
+                        or not same_file(binding["signature"], match.signature)
                         or match.root_id != binding["root_id"]
                         or match.file_id != binding["file_id"]
                     ):
@@ -252,7 +293,7 @@ class Ingestion:
                 digest = self.proof(item)
                 if digest is None and ownership.has_candidates(item.size):
                     try:
-                        _, digest = self.download(item)
+                        digest = self.prove(item)
                     except (GraphError, ConnectionError) as error:
                         if (
                             isinstance(error, GraphError)
@@ -295,7 +336,7 @@ class Ingestion:
                     pending.append(item)
                 consecutive_failures = 0
                 self.result["examined"] += 1
-                self.result["pending_so_far"] = len(pending)
+                self.result["new_so_far"] = len(pending)
                 if self.result["examined"] % 100 == 0:
                     self.checkpoint()
             if self.result["unresolved"]:
@@ -309,16 +350,16 @@ class Ingestion:
                 self.state.set("sync_last_full_reconcile", time.time())
                 self.state.set("sync_reconcile_started", 0)
             self.result.update(
-                pending=len(pending),
-                local_hashed_bytes=ownership.hashed_bytes,
-                local_hashed_files=ownership.hashed_files,
+                new_files=len(pending),
+                hashed_bytes=ownership.hashed_bytes,
+                hashed_files=ownership.hashed_files,
             )
             self.save()
             return pending
         finally:
             self.result.update(
-                local_hashed_bytes=ownership.hashed_bytes,
-                local_hashed_files=ownership.hashed_files,
+                hashed_bytes=ownership.hashed_bytes,
+                hashed_files=ownership.hashed_files,
                 local_inventory_built=ownership.inventory_built,
                 local_candidates_indexed=ownership.indexed_files,
                 classification_seconds=round(time.monotonic() - started, 3),
@@ -352,24 +393,34 @@ class Ingestion:
         if admission["status"] == "processing":
             return
         staged: set[Path] = set()
-        # Stage the entire remaining batch before any additional publication.
         try:
-            if (
-                sum(r["size"] for r in admission["files"] if not r["published"])
-                > self.max_cache_bytes
-            ):
-                raise UsageError(
-                    "Admitted batch exceeds --max-cache-bytes; increase the limit."
-                )
-            for row in admission["files"]:
-                if row["published"]:
-                    continue
-                item = RemoteFile(
-                    **{k: row[k] for k in ("identity", "version", "path", "size")}
-                )
-                path, digest = self.download(item, staged)
-                row["sha256"] = digest
-                staged.add(path)
+            if self.in_place:
+                # Prove every remaining file where it sits; nothing is staged.
+                for row in admission["files"]:
+                    if row["published"]:
+                        continue
+                    item = RemoteFile(
+                        **{k: row[k] for k in ("identity", "version", "path", "size")}
+                    )
+                    row["sha256"] = self.proof(item) or self.prove(item)
+            else:
+                # Stage the entire remaining batch before any additional publication.
+                if (
+                    sum(r["size"] for r in admission["files"] if not r["published"])
+                    > self.max_cache_bytes
+                ):
+                    raise UsageError(
+                        "Admitted batch exceeds --max-cache-bytes; increase the limit."
+                    )
+                for row in admission["files"]:
+                    if row["published"]:
+                        continue
+                    item = RemoteFile(
+                        **{k: row[k] for k in ("identity", "version", "path", "size")}
+                    )
+                    path, digest = self.download(item, staged)
+                    row["sha256"] = digest
+                    staged.add(path)
             if admission["status"] == "staging":
                 assert self.provider is not None
                 for row in admission["files"]:
@@ -401,7 +452,11 @@ class Ingestion:
             item = RemoteFile(
                 **{k: row[k] for k in ("identity", "version", "path", "size")}
             )
-            source = self.cached(item)
+            if self.in_place:
+                assert self.provider is not None
+                source = cast(InPlaceProvider, self.provider).path(item)
+            else:
+                source = self.cached(item)
             target = destination_path(
                 self.inbox / self.name, row.get("destination", item.path)
             )
@@ -432,8 +487,16 @@ class Ingestion:
                         dst.flush()
                         os.fsync(dst.fileno())
                     if file_hash(partial) != row["sha256"]:
-                        raise RuntimeError("Staged bytes changed before publication.")
+                        raise RuntimeError(
+                            "Source file changed before publication."
+                            if self.in_place
+                            else "Staged bytes changed before publication."
+                        )
                     rename_no_replace(partial, target)
+                    if self.in_place:
+                        # For a local folder, this copy is what brings bytes in.
+                        self.result["fetched_files"] += 1
+                        self.result["fetched_bytes"] += item.size
                 finally:
                     partial.unlink(missing_ok=True)
             if not target.is_file() or file_hash(target) != row["sha256"]:

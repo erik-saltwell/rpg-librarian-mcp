@@ -147,8 +147,12 @@ def process_source(
 
     deadline = time.monotonic() + args.max_seconds
     try:
+        # A local source's filesystem UUID guards its drive but is not identity:
+        # re-registering the same folder on a replaced drive keeps its journal.
         identity = {
-            k: v for k, v in source.items() if k not in {"enabled", "legacy_inbox"}
+            k: v
+            for k, v in source.items()
+            if k not in {"enabled", "legacy_inbox", "filesystem_uuid"}
         }
         legacy_identity = state.get("source")
         if (
@@ -401,9 +405,10 @@ def run(args, catalog: Path) -> int:
                     "name": name,
                     "outcome": "running",
                     "started_at": now(),
+                    "provider": registry.data["sources"][name]["provider"],
                     "threshold": args.max_new_files,
-                    "downloaded_files": 0,
-                    "downloaded_bytes": 0,
+                    "fetched_files": 0,
+                    "fetched_bytes": 0,
                     "published": 0,
                 }
                 run_record["sources"].append(result)

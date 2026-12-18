@@ -9,11 +9,12 @@ import sqlite3
 import time
 from pathlib import Path
 
+from ..db import readonly_connection
 from ..errors import UsageError
 from ..imports.auth import token
 from ..imports.state import State
 from ..infrastructure.job_lock import catalog_job_lock
-from ..sync.providers import open_provider
+from ..sync.providers import check_drive, open_provider
 from ..sync.registry import Registry, valid_name
 from ..sync.runner import run
 
@@ -30,6 +31,8 @@ def source(args: argparse.Namespace, catalog: Path) -> int:
         if not args.name:
             raise UsageError("Specify the source name.")
         name = valid_name(args.name)
+        if args.action == "add" and args.provider == "local":
+            return _add_local(registry, name, args.path, catalog)
         if args.action == "add":
             account = args.account or "default-onedrive"
             profile = None
@@ -79,6 +82,8 @@ def source(args: argparse.Namespace, catalog: Path) -> int:
             registry.save()
             print(f"{name}: {args.action}d")
         elif args.action == "auth":
+            if registered["provider"] != "onedrive":
+                raise UsageError("Only OneDrive sources need authorization.")
             token(registry.config(registered), interactive=True)
             print(f"Authorization ready for {name}.")
         elif args.action == "doctor":
@@ -107,4 +112,27 @@ def source(args: argparse.Namespace, catalog: Path) -> int:
                     if row:
                         result["admission"] = json.loads(row[0])
             print(json.dumps(result, indent=2))
+    return 0
+
+
+def _add_local(registry: Registry, name: str, path: Path | None, catalog: Path) -> int:
+    if path is None:
+        raise UsageError("A local source needs --path FOLDER.")
+    folder = path.expanduser().resolve()
+    with readonly_connection(catalog) as db:
+        for (root,) in db.execute("SELECT path FROM root"):
+            root_path = Path(root).resolve()
+            if (
+                folder == root_path
+                or root_path in folder.parents
+                or (folder in root_path.parents)
+            ):
+                raise UsageError(f"The folder overlaps the registered root {root}.")
+    found = check_drive(folder, None)
+    repinned = registry.add_local(name, path=str(folder), filesystem_uuid=found["uuid"])
+    print(
+        f"{'Re-pinned' if repinned else 'Registered'} source {name} (local): {folder} "
+        f"on filesystem {found['uuid']} ({found['fstype']}, mounted at "
+        f"{found['target']})."
+    )
     return 0
