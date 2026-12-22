@@ -27,6 +27,13 @@ Conventions (also in the bundled process-batch skill and the README):
 - Existing franchise fiction under `games` lines moves to `fiction` after owner
   approval of the candidate list.
 
+Applied to production 2026-12-22 (backup `backups/catalog-before-20261222-fiction-types.db` and the
+three process-batch skill copies in `/home/eriksalt/data/rpg-librarian/backups/`). Types
+were created through `update_product` (`create_type`), not `init`, because `init`
+installs skills into the library root. Filed ~930 flagged items; moved `Gaming History`
+and `Dark Osprey` (their old `system-agnostic-text` products are left empty). Pending
+owner approval: franchise-fiction move (116 products) and the Marvel Handbooks 3 split.
+
 Verified with `init` on a temporary catalog: both types seeded once across repeated
 runs; the installed process-batch skill carries the new guidance. Ruff and
 `git diff --check` passed.
