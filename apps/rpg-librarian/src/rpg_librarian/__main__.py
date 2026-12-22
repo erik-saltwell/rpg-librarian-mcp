@@ -50,6 +50,8 @@ _VERBS = {
     "find-packs": "Identify packs (map packs, token sets, ...) with an LLM.",
     "enrich": "Look up external evidence and extract with an LLM.",
     "update-product": "Record a judgment about entries (the MCP writer).",
+    "move-product": "Move a whole product to another line or type.",
+    "delete-empty-products": "Delete products no entry points at.",
     "clear-errors": "Clear recorded errors (all, or only some stages).",
     "report-entry": "Everything known about one entry.",
     "report-product": "One product with its files.",
@@ -95,6 +97,8 @@ _HANDLERS: dict[str, Handler] = {
     "find-packs": find_packs.run,
     "enrich": enrich.run,
     "update-product": tools.update_product,
+    "move-product": tools.move_product,
+    "delete-empty-products": tools.delete_empty_products,
     "clear-errors": tools.clear_errors,
     "report-entry": tools.report_entry,
     "report-product": tools.report_product,
@@ -273,6 +277,25 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--note", help="Why, when this resolves an open review flag.")
     for field in ("publisher", "year", "artists", "description"):
         up.add_argument(f"--{field}")
+    mp = verbs["move-product"]
+    mp.add_argument("product_id", type=int)
+    mp.add_argument("--type", dest="product_type", required=True)
+    mp.add_argument("--line", dest="product_line", required=True)
+    mp.add_argument("--new-name", help="Rename the product as it moves.")
+    mp.add_argument("--create-line", action="store_true")
+    mp.add_argument("--create-type", action="store_true")
+    mp.add_argument(
+        "--keep-empty-line",
+        action="store_true",
+        help="Keep the old line even if it is left with no products.",
+    )
+    dp = verbs["delete-empty-products"]
+    dp.add_argument("product_ids", type=int, nargs="+")
+    dp.add_argument(
+        "--keep-empty-lines",
+        action="store_true",
+        help="Keep lines left with no products.",
+    )
     verbs["clear-errors"].add_argument(
         "--stage",
         action="append",

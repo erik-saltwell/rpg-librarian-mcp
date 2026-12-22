@@ -14,6 +14,8 @@ from ..db import session_scope
 from ..model import Disposition
 from ..services import lists, packs, reports
 from ..services.clear_errors import clear_errors as apply_clear_errors
+from ..services.move_product import delete_empty_products as apply_delete_empty
+from ..services.move_product import move_product as apply_move_product
 from ..services.serialize import to_jsonable
 from ..services.update_product import PRODUCT_METADATA_FIELDS, UpdateProductRequest
 from ..services.update_product import update_product as apply_update_product
@@ -45,6 +47,33 @@ def update_product(args: argparse.Namespace, catalog_path: Path) -> int:
     )
     with session_scope(catalog_path) as session:
         return _emit(apply_update_product(session, request))
+
+
+def move_product(args: argparse.Namespace, catalog_path: Path) -> int:
+    with session_scope(catalog_path) as session:
+        return _emit(
+            apply_move_product(
+                session,
+                args.product_id,
+                args.product_type,
+                args.product_line,
+                new_name=args.new_name,
+                create_line=args.create_line,
+                create_type=args.create_type,
+                delete_empty_line=not args.keep_empty_line,
+            )
+        )
+
+
+def delete_empty_products(args: argparse.Namespace, catalog_path: Path) -> int:
+    with session_scope(catalog_path) as session:
+        return _emit(
+            apply_delete_empty(
+                session,
+                args.product_ids,
+                delete_empty_lines=not args.keep_empty_lines,
+            )
+        )
 
 
 def clear_errors(args: argparse.Namespace, catalog_path: Path) -> int:

@@ -15,6 +15,7 @@ from ..errors import UsageError
 from ..model import Disposition
 from ..services import lists, packs, reports, schema
 from ..services.clear_errors import clear_errors
+from ..services.move_product import delete_empty_products, move_product
 from ..services.rename_file import rename_file
 from ..services.review_backlog import review_backlog as collect_review_backlog
 from ..services.serialize import to_jsonable
@@ -278,6 +279,56 @@ def register_tools(mcp: FastMCP, db_path: Path) -> None:
                 return to_jsonable(_update(session, request))
         except UsageError as error:
             raise ToolError(str(error)) from error
+
+    @mcp.tool(name="move-product")
+    def move_product_tool(
+        product_id: int,
+        product_type: str,
+        product_line: str,
+        new_name: str | None = None,
+        create_line: bool = False,
+        create_type: bool = False,
+        delete_empty_line: bool = True,
+    ) -> dict[str, Any]:
+        """Move one whole product to another line (and type), keeping its id,
+        metadata, and entries; optionally rename it.
+
+        Use this, not update_product, to re-home an already-filed product:
+        re-filing its entries would create a new product and leave the old one
+        empty. The destination type and line resolve exactly as in update_product
+        (by name or alias; `create_line`/`create_type` to make new ones). Refused if
+        the destination line already has a product with that name or folder. The old
+        line is deleted when this leaves it with no products, unless
+        `delete_empty_line` is false. Nothing moves on the share until `reorganize`.
+        """
+        return _write(
+            db_path,
+            move_product,
+            product_id=product_id,
+            product_type=product_type,
+            product_line=product_line,
+            new_name=new_name,
+            create_line=create_line,
+            create_type=create_type,
+            delete_empty_line=delete_empty_line,
+        )
+
+    @mcp.tool(name="delete-empty-products")
+    def delete_empty_products_tool(
+        product_ids: list[int], delete_empty_lines: bool = True
+    ) -> dict[str, Any]:
+        """Delete products that no entry points at (left over from re-filing).
+
+        One transaction: if any product is missing or still has entries, nothing is
+        deleted and the error names it. Lines left with no products are deleted too,
+        with their aliases, unless `delete_empty_lines` is false.
+        """
+        return _write(
+            db_path,
+            delete_empty_products,
+            product_ids=product_ids,
+            delete_empty_lines=delete_empty_lines,
+        )
 
     @mcp.tool(name="rename-file")
     def rename_file_tool(entry_id: int, new_name: str) -> dict[str, Any]:

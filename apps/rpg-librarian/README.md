@@ -25,6 +25,11 @@ family such as `Osprey`, or the author. Each book is a product. Gamebooks and ar
 for a specific game stay under `games`. Programming and game-development books are
 discarded.
 
+To re-home an already-filed product (for example franchise fiction moving from `games`
+to `fiction`), use `move-product` (MCP tool and CLI): it changes the product's line,
+type, and optionally name without creating a new product, and deletes a line it leaves
+empty. `delete-empty-products` removes products no entry points at.
+
 `init` installs the bundled `process-batch`, `review-items`, and
 `review-organization` skills into all three
 project-local agent locations: `.claude/skills/`, `.codex/skills/`, and
