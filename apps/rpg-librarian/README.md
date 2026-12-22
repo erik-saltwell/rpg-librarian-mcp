@@ -18,6 +18,13 @@ the product (for example `Japan, 18th Edition`). Other guide publishers can have
 their own lines under the same type. Re-run `rpg-librarian init --library <library>
 --catalog <catalog.db>` to add missing seed types to an existing catalog.
 
+Fiction (prose, comics, audiobooks, audio dramas) uses the `fiction` product type and
+nonfiction books use `nonfiction`. Franchise tie-ins use the franchise as the product
+line (for example `Pathfinder`); otherwise the line is the series, a publisher series
+family such as `Osprey`, or the author. Each book is a product. Gamebooks and art books
+for a specific game stay under `games`. Programming and game-development books are
+discarded.
+
 `init` installs the bundled `process-batch`, `review-items`, and
 `review-organization` skills into all three
 project-local agent locations: `.claude/skills/`, `.codex/skills/`, and

@@ -6,6 +6,7 @@
 | asset-pack-support | complete | [.work-items/asset-pack-support/](.work-items/asset-pack-support/) |
 | Sync registered sources through the process-batch pipeline | complete | [.work-items/brendan-process-batch-refactor/](.work-items/brendan-process-batch-refactor/) |
 | Clean trash and compact catalog | complete | [.work-items/clean-trash/](.work-items/clean-trash/) |
+| Fiction and nonfiction product types | implementing | [.work-items/fiction-nonfiction-types/](.work-items/fiction-nonfiction-types/) |
 | Entry table refactor | complete | [.work-items/entry-table/](.work-items/entry-table/) |
 | extract from brendan | complete | [.work-items/extract-from-brendan/](.work-items/extract-from-brendan/) |
 | Incremental source ownership classification | complete | [.work-items/incremental-source-classification/](.work-items/incremental-source-classification/) |

@@ -21,4 +21,6 @@ SEED_PRODUCT_TYPES: tuple[str, ...] = (
     "system-agnostic-text",
     "travel-guides",
     "design-assets",
+    "fiction",
+    "nonfiction",
 )

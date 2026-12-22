@@ -178,6 +178,23 @@ copy or PDF/image export; do not claim to have inspected the artwork.
 - File travel guidebooks under `travel-guides`, using the publisher or guide series
   (such as `Lonely Planet`) as the product line and the individual book, including
   its edition when known, as the product.
+- File prose fiction, comics, and audio fiction (audiobooks, audio dramas) under
+  `fiction`. Fiction tied to a game franchise uses the franchise as the product line,
+  without an edition (`Pathfinder`, `Shadowrun`, `Call of Cthulhu`), with any
+  series in the product name (`Pathfinder Tales 04 - The Worldwound Gambit
+  (Audiobook)`). Other fiction uses its series as the line, or its author for a
+  standalone book. A product is one book: its ebook formats and cover share it. Do
+  not prefix products with `Fiction:`; mark only non-text formats with
+  `(Audiobook)`, `(Audio Drama)`, or `(Comics)`. A run of comic issues is one
+  product (`Mouse Guard #1-6 (Comics)`). Gamebooks, and material that mixes fiction
+  with usable game content, stay under `games`.
+- File nonfiction books under `nonfiction` with the same line rule: the franchise,
+  else the series or publisher series family (`Osprey`, with the series in the
+  product name, such as `Men-at-Arms 123 - ...`), else the author. This includes
+  gaming history and art books not tied to one game. An art book for a specific game
+  stays with that game under `games`, like a setting book.
+- Discard technical or programming books about computer game development, non-RPG
+  magazines, trading-card scans, and card or board games.
 - Treat standalone map packs, music, sound effects, miniatures, and terrain as their
   own product under a functional type, not under a game.
 - Distinguish revisions and print variants from distinct game or book editions. Mark a
