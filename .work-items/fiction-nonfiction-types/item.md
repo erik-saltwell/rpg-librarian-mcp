@@ -1,6 +1,6 @@
 ---
 name: "Fiction and nonfiction product types"
-status: implementing
+status: complete
 ---
 
 # Fiction and nonfiction product types
@@ -31,8 +31,12 @@ Applied to production 2026-12-22 (backup `backups/catalog-before-20261222-fictio
 three process-batch skill copies in `/home/eriksalt/data/rpg-librarian/backups/`). Types
 were created through `update_product` (`create_type`), not `init`, because `init`
 installs skills into the library root. Filed ~930 flagged items; moved `Gaming History`
-and `Dark Osprey` (their old `system-agnostic-text` products are left empty). Pending
-owner approval: franchise-fiction move (116 products) and the Marvel Handbooks 3 split.
+and `Dark Osprey` (their old `system-agnostic-text` products are left empty). With owner approval the same day: moved 131 franchise-fiction products (902
+entries) from `games`/`system-agnostic-text` into `fiction` with the new `move-product`
+command (backup `backups/catalog-before-20261222-fiction-move.db`), deleted the 22 empty
+Gaming History/Dark Osprey products and their old lines, and filed the Marvel
+Handbooks 3 split (96 products kept, 102 discarded). Open review flags went from 1,198
+to 13 unidentified items.
 
 Verified with `init` on a temporary catalog: both types seeded once across repeated
 runs; the installed process-batch skill carries the new guidance. Ruff and
