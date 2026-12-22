@@ -186,8 +186,9 @@ copy or PDF/image export; do not claim to have inspected the artwork.
   standalone book. A product is one book: its ebook formats and cover share it. Do
   not prefix products with `Fiction:`; mark only non-text formats with
   `(Audiobook)`, `(Audio Drama)`, or `(Comics)`. A run of comic issues is one
-  product (`Mouse Guard #1-6 (Comics)`). Choose-your-own-adventure books with no game rules are fiction
-  (`Into the Dungeon (Comics)`). Gamebooks with game rules, and material that mixes fiction
+  product (`Mouse Guard #1-6 (Comics)`). Choose-your-own-adventure books and gamebooks are fiction, with or without
+  game rules (`Into the Dungeon (Comics)`, `Lone Wolf/LW01 Flight from the Dark`). RPG
+  rulebooks built on a gamebook series stay in `games`. Material that mixes fiction
   with usable game content, stay under `games`.
 - File nonfiction books under `nonfiction` with the same line rule: the franchise,
   else the series or publisher series family (`Osprey`, with the series in the
