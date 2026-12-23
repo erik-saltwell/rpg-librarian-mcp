@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from ..model import ProcessingStage
 from ..model.core import EntryMetadataBase, FileMetadataBase
@@ -51,6 +51,16 @@ class Source(Protocol):
         self, context: FileContext
     ) -> EntryMetadataBase | FileMetadataBase | None:
         """Look the file up. The caller sets the returned row's key."""
+        ...
+
+
+@runtime_checkable
+class SearchSource(Source, Protocol):
+    """A source that searches a catalog by name and saves the query it used."""
+
+    def queries(self, context: FileContext) -> list[str]:
+        """Every query `fetch` may send for this entry, in order; none when nothing
+        identifies it. A row it saves has one of these as its query, or ""."""
         ...
 
 

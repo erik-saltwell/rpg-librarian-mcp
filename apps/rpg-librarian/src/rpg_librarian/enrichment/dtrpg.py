@@ -49,9 +49,12 @@ class DtrpgSource:
     def wants(self, context: FileContext) -> bool:
         return is_product_document(context) or context.pack is not None
 
-    def fetch(self, context: FileContext) -> DtrpgResult | None:
+    def queries(self, context: FileContext) -> list[str]:
         ladder = pack_ladder(context.pack) if context.pack else name_ladder(context)
-        queries = list(dict.fromkeys(_DASHES.sub(" - ", q) for q in ladder))
+        return list(dict.fromkeys(_DASHES.sub(" - ", q) for q in ladder))
+
+    def fetch(self, context: FileContext) -> DtrpgResult | None:
+        queries = self.queries(context)
         if not queries:  # nothing identifies it; recorded, so it is not asked again
             return DtrpgResult(query="", results=[])
         api_key = os.environ[_ENV]

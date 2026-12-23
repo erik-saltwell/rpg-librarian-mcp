@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import httpx
 from pydantic import BaseModel, ConfigDict
 
-from ..errors import AuthenticationError, RateLimitError, RemoteServiceError
+from ..errors import RateLimitError, RemoteServiceError, RequestRefusedError
 from ..request_policy import DEFAULT_REQUEST_POLICY, RequestPolicy
 
 log = logging.getLogger(__name__)
@@ -25,7 +25,33 @@ log = logging.getLogger(__name__)
 # calls with a Cloudflare bot challenge (HTTP 403) whatever the token, so requests go
 # to the boardgamegeek.com host, which serves `type=rpgitem` directly.
 _BASE_URL = "https://boardgamegeek.com/xmlapi2"
+# What a refusal is recorded with: enough to tell a rejected token (401, usually with
+# `www-authenticate`) from a block by the site or by Cloudflare in front of it.
+_REFUSAL_HEADERS = (
+    "www-authenticate",
+    "cf-mitigated",
+    "cf-ray",
+    "retry-after",
+    "server",
+)
+_REFUSAL_BODY_CHARS = 300
 type QueryValue = str | int | float | None
+
+
+def _refusal(response: httpx.Response) -> RequestRefusedError:
+    details = {
+        name: response.headers[name]
+        for name in _REFUSAL_HEADERS
+        if name in response.headers
+    }
+    if body := " ".join(response.text[:_REFUSAL_BODY_CHARS].split()):
+        details["body"] = body
+    return RequestRefusedError("RPGGeek", response.status_code, details)
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    value = response.headers.get("retry-after", "")
+    return float(value) if value.isdecimal() else None  # else absent, or an HTTP date
 
 
 class Candidate(BaseModel):
@@ -73,15 +99,11 @@ class _RpgGeekApi:
                 await asyncio.sleep(self.policy.minimum_request_interval)
             try:
                 response = await self._http.get(path, params=params)
-                if response.headers.get("cf-mitigated") == "challenge":
-                    raise RemoteServiceError(
-                        "RPGGeek (blocked by a Cloudflare challenge)",
-                        response.status_code,
-                    )
-                if response.status_code in (401, 403):
-                    raise AuthenticationError("RPGGeek rejected the bearer token")
+                challenged = response.headers.get("cf-mitigated") == "challenge"
+                if challenged or response.status_code in (401, 403):
+                    raise _refusal(response)
                 if response.status_code == 429:
-                    raise RateLimitError("RPGGeek")
+                    raise RateLimitError("RPGGeek", _retry_after(response))
                 if response.is_error:
                     raise RemoteServiceError(
                         "RPGGeek", response.status_code, response.status_code >= 500

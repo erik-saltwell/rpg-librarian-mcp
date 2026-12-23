@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Coroutine, Sequence
+from typing import Any
 
-from rpg_librarian_tools.errors import AuthenticationError, RateLimitError
+from rpg_librarian_tools.errors import (
+    AuthenticationError,
+    RateLimitError,
+    RequestRefusedError,
+)
 from rpg_librarian_tools.rpggeek import Candidate, get_product, search
 
 from ..model import ProcessingStage, RpggeekResult
-from ..observability import log_file_fields
+from ..observability import log_file_fields, log_file_stage
+from ..progress import warning
 from .base import FatalSourceError
 from .queries import (
     FileContext,
@@ -23,6 +30,11 @@ _ENV = "RPGGEEK_BEARER_TOKEN"
 _CANDIDATES = 5
 _MAX_DESCRIPTION = 1000
 _DETAIL_LIMIT = 3  # product lookups per file, at most
+# Seconds to wait before asking again after each refusal in a row. RPGGeek has refused
+# a request in the middle of a long run and accepted the same token later, so one
+# refusal does not mean the token is bad. After the last wait, the source stops.
+_REFUSAL_WAITS = (30.0, 120.0, 300.0)
+_LONGEST_WAIT = 600.0  # the most a `Retry-After` header can ask for
 
 
 class RpggeekSource:
@@ -50,16 +62,24 @@ class RpggeekSource:
     def wants(self, context: FileContext) -> bool:
         return is_product_document(context) or context.pack is not None
 
+    def queries(self, context: FileContext) -> list[str]:
+        ladder = pack_ladder(context.pack) if context.pack else name_ladder(context)
+        return [q for q in (context.isbn, *ladder) if q]
+
     def fetch(self, context: FileContext) -> RpggeekResult | None:
         token = os.environ.get(_ENV)
-        ladder = pack_ladder(context.pack) if context.pack else name_ladder(context)
-        queries = [q for q in (context.isbn, *ladder) if q]
+        queries = self.queries(context)
+        refusals: list[dict[str, Any]] = []
         if not queries:  # nothing identifies it; recorded, so it is not asked again
             return RpggeekResult(query="", results=[])
         try:
             query, candidates = try_queries(
                 queries,
-                lambda q: asyncio.run(search(q, _CANDIDATES, bearer_token=token)),
+                lambda q: _patiently(
+                    f"search {q!r}",
+                    lambda: search(q, _CANDIDATES, bearer_token=token),
+                    refusals,
+                ),
             )
             results: list[dict] = [
                 {
@@ -71,8 +91,11 @@ class RpggeekSource:
             ]
             for index in _detail_targets(query, candidates):
                 try:
-                    details = asyncio.run(
-                        get_product(candidates[index].rpggeek_id, bearer_token=token)
+                    item = candidates[index].rpggeek_id
+                    details = _patiently(
+                        f"product {item}",
+                        lambda item=item: get_product(item, bearer_token=token),
+                        refusals,
                     )
                 except ValueError:
                     continue  # the candidate vanished between search and lookup
@@ -84,9 +107,42 @@ class RpggeekSource:
                     "publishers": list(details.publishers),
                 }
         except (AuthenticationError, RateLimitError) as error:
-            raise FatalSourceError(f"RPGGeek: {error!r}") from error
+            raise FatalSourceError(
+                f"{error} (after {len(refusals)} refusals in this lookup)"
+            ) from error
         log_file_fields(rpggeek_query=query)
         return RpggeekResult(query=query, results=results)
+
+
+def _patiently[T](
+    request: str,
+    call: Callable[[], Coroutine[Any, Any, T]],
+    refusals: list[dict[str, Any]],
+) -> T:
+    """Make one request, waiting and asking again when RPGGeek refuses it.
+
+    Every refusal is added to `refusals` and logged on the current file's events as it
+    happens, so the log says exactly what was refused even when a later try succeeds.
+    Raises the last refusal once `_REFUSAL_WAITS` is used up.
+    """
+    for wait in (*_REFUSAL_WAITS, None):
+        try:
+            return asyncio.run(call())
+        except (RequestRefusedError, RateLimitError) as error:
+            if isinstance(error, RequestRefusedError):
+                said = {"status": error.status_code, **error.details}
+            else:
+                said = {"status": 429, "retry_after": error.retry_after}
+                if wait is not None and error.retry_after:
+                    wait = min(max(wait, error.retry_after), _LONGEST_WAIT)
+            refusals.append({"request": request, **said, "waiting_seconds": wait})
+            log_file_fields(rpggeek_refusals=refusals)
+            log_file_stage("rpggeek_refused")
+            if wait is None:
+                raise
+            warning(f"RPGGeek refused a request; retrying in {wait:.0f}s: {error}")
+            time.sleep(wait)
+    raise AssertionError("unreachable")
 
 
 def _detail_targets(query: str, candidates: Sequence[Candidate]) -> list[int]:

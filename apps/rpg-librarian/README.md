@@ -235,6 +235,19 @@ runs for packs. For loose non-PDF files (maps, tokens, art, audio) outside packs
 Google searches, once per folder group (the first three folders below the root) rather
 than once per file.
 
+RPGGeek sometimes refuses requests (HTTP 401, 403, or a Cloudflare challenge) in the
+middle of a run and accepts the same token later. `enrich` waits 30 seconds, 2 minutes,
+then 5 minutes, asking again after each, and stops the source only if it is still
+refused. Every refusal is logged as it happens in `rpggeek_refusals` on the file's
+events: the request, status, identifying response headers, and start of the response.
+
+`enrich --repair` lists rows whose saved search contains the name of the intake the file
+came from ("mouse") when nothing about the file does: an older version searched for
+that folder name. Add `--apply` to redo them; `--source` and `--limit` work as usual. A
+row is replaced only when its new search succeeds, so an interrupted repair can simply
+be run again. It holds the catalog's job lock, so the nightly sync cannot start until it
+ends.
+
 `scan` samples files classified as text from its temporary local copy, reading at
 most 64 KiB. It decodes UTF-8, removes an optional BOM, and replaces undecodable bytes
 with U+FFFD (`�`), including partial characters at the read boundary. The sample is

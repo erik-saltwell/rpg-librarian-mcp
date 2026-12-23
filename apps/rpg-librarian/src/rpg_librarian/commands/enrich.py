@@ -7,6 +7,10 @@ the entry is not asked again. A failure writes an `error` row and no evidence ro
 it is retried on the next run. A source that becomes unusable (bad key, exhausted
 quota) stops for the rest of the run instead of failing every remaining entry.
 
+`--repair` redoes rows whose saved search named the intake a file came from instead of
+the file (`enrichment.repair`). It only lists them unless `--apply` is given. A row is
+replaced once its new search succeeds, so a stopped run resumes where it left off.
+
 Evidence is candidate signal for the LLM session, never an asserted identification.
 """
 
@@ -24,12 +28,14 @@ from sqlmodel import Session, col, select
 from rpg_librarian_tools.files import MediaType
 
 from ..db import session_scope
-from ..enrichment.base import FatalSourceError, Source
+from ..enrichment.base import FatalSourceError, SearchSource, Source
 from ..enrichment.queries import FileContext, PackFacts, product_folders
 from ..enrichment.registry import SOURCES
+from ..enrichment.repair import is_trashed, names_intake
 from ..entries import keyed_by_entry
 from ..error_rows import clear_error, record_error
 from ..errors import UsageError
+from ..infrastructure.job_lock import catalog_job_lock
 from ..model import (
     Disposition,
     Entry,
@@ -53,6 +59,7 @@ POOLED_TEXT_CHARS = 12_000
 # of a junk title, or of a query built from the wrong folder.
 REPEATED_QUERY_PRODUCTS = 10
 _SHOWN_REPEATED = 10
+_SHOWN_REPAIRS = 10  # examples per source in a repair preview
 
 
 @dataclass
@@ -217,6 +224,40 @@ def _pooled_text(
     return pooled
 
 
+@dataclass
+class Repairs:
+    """The rows of one source that `--repair` redoes, and what was left alone."""
+
+    contexts: list[FileContext]
+    saved: dict[int, str]  # entry id -> the bad query
+    unwanted: int  # bad rows for entries this source no longer looks up
+    other_outdated: int  # rows with a query today's code would not send, out of scope
+
+
+def _repairs(
+    session: Session, source: SearchSource, entry_ids: list[int] | None = None
+) -> Repairs:
+    table = source.table
+    assert issubclass(table, EntryMetadataBase) and issubclass(table, EvidenceFields)
+    rows = session.exec(select(col(table.entry_id), col(table.query))).all()
+    queries = {entry_id: query for entry_id, query in rows}
+    found = Repairs([], {}, 0, 0)
+    for context in _eligible(session, source, True, entry_ids):
+        saved = queries.get(context.entry_id)
+        if saved is None:
+            continue
+        current = source.queries(context)
+        if names_intake(saved, context, current):
+            if source.wants(context):
+                found.contexts.append(context)
+                found.saved[context.entry_id] = saved
+            else:
+                found.unwanted += 1
+        elif saved and saved not in current and not is_trashed(context):
+            found.other_outdated += 1
+    return found
+
+
 def _has_results(row: EntryMetadataBase | FileMetadataBase) -> bool:
     if isinstance(row, EvidenceFields):
         return bool(row.results)
@@ -266,9 +307,12 @@ def _run_source(
     report(
         f"Prepare {source.name} enrichment", detail="Finding entries without evidence"
     )
-    everything = _eligible(
-        session, source, args.force, getattr(args, "entry_ids", None)
-    )
+    entry_ids = getattr(args, "entry_ids", None)
+    if getattr(args, "repair", False):
+        assert isinstance(source, SearchSource)
+        everything = _repairs(session, source, entry_ids).contexts
+    else:
+        everything = _eligible(session, source, args.force, entry_ids)
     context_prefix = getattr(args, "context_prefix", None)
     if context_prefix:
         everything = [
@@ -354,7 +398,56 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
     names = args.source or list(SOURCES)
     if args.limit is not None and args.limit < 1:
         raise UsageError("--limit must be at least 1.")
+    # Callers inside the application build their own arguments, without these two.
+    repair, apply = getattr(args, "repair", False), getattr(args, "apply", False)
+    if apply and not repair:
+        raise UsageError("--apply only goes with --repair.")
+    if not repair:
+        return _run_sources(args, catalog_path, names)
 
+    if args.force:
+        raise UsageError("--repair and --force cannot be combined.")
+    searches = [n for n, s in SOURCES.items() if isinstance(s, SearchSource)]
+    if wrong := [name for name in args.source or [] if name not in searches]:
+        raise UsageError(f"--repair does not cover {', '.join(wrong)}.")
+    names = args.source or searches
+    if not apply:
+        return _preview_repairs(args, catalog_path, names)
+    with catalog_job_lock(catalog_path):  # a nightly sync must not run alongside
+        return _run_sources(args, catalog_path, names)
+
+
+def _preview_repairs(
+    args: argparse.Namespace, catalog_path: Path, names: Sequence[str]
+) -> int:
+    """List what `--repair --apply` would redo; sends and writes nothing."""
+    counts = {}
+    with session_scope(catalog_path) as session:
+        for name, source in SOURCES.items():
+            if name not in names or not isinstance(source, SearchSource):
+                continue
+            found = _repairs(session, source, getattr(args, "entry_ids", None))
+            counts[name] = len(found.contexts)
+            print(f"{name}: {len(found.contexts)} bad rows to redo")
+            if found.unwanted:
+                print(f"  {found.unwanted} more are for entries it no longer looks up")
+            if found.other_outdated:
+                print(
+                    f"  not included: {found.other_outdated} rows with another query "
+                    "that would not be sent today"
+                )
+            step = max(1, len(found.contexts) // _SHOWN_REPAIRS)
+            for context in found.contexts[::step][:_SHOWN_REPAIRS]:
+                new = " | ".join(source.queries(context)) or "(nothing to search for)"
+                print(f"  {found.saved[context.entry_id]!r} -> {new}")
+    log_call_fields(repairs=counts)
+    print("Preview only. Add --apply to redo these searches.")
+    return 0
+
+
+def _run_sources(
+    args: argparse.Namespace, catalog_path: Path, names: Sequence[str]
+) -> int:
     results: dict[str, SourceStats] = {}
     with session_scope(catalog_path) as session:
         for name in SOURCES:  # fixed run order, whatever order --source was given in

@@ -262,6 +262,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Refetch files a source has already covered.",
     )
+    verbs["enrich"].add_argument(
+        "--repair",
+        action="store_true",
+        help="List saved searches that named a file's intake, not the file. "
+        "Changes nothing without --apply.",
+    )
+    verbs["enrich"].add_argument(
+        "--apply",
+        action="store_true",
+        help="With --repair: redo those searches and replace their rows.",
+    )
     up = verbs["update-product"]
     up.add_argument(
         "entry_ids", type=int, nargs="+", help="Ids of the entries to update."

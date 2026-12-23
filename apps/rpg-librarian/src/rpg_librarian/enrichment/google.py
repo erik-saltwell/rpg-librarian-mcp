@@ -61,6 +61,10 @@ class GoogleSource:
             return google_query(context)
         return pack_query(context)
 
+    def queries(self, context: FileContext) -> list[str]:
+        query = self.query(context)
+        return [query] if query else []
+
     def fetch(self, context: FileContext) -> GoogleSearchResult | None:
         query = self.query(context)
         if not query:  # nothing identifies it; recorded, so it is not asked again
