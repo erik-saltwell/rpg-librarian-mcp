@@ -38,6 +38,9 @@ from ..model.core import utc_now
 from . import packs
 from .update_product import UpdateProductRequest, update_product
 
+# Enough for one planned cleanup, small enough for its receipt to stay readable.
+_MAX_CHOSEN_GROUPS = 100
+
 
 class ProtectedDecision(UsageError):
     """An unchanged owner decision must not become another review question."""
@@ -357,9 +360,17 @@ def _history(session: Session, identities: set[int]) -> list[dict]:
     ]
 
 
-def start(session: Session, *, line_id: int | None = None, max_groups: int = 3) -> dict:
+def start(
+    session: Session,
+    *,
+    line_id: int | None = None,
+    max_groups: int = 3,
+    group_keys: list[str] | None = None,
+) -> dict:
     if not 1 <= max_groups <= 20:
         raise UsageError("max_groups must be between 1 and 20.")
+    if group_keys is not None:
+        return _start_chosen(session, group_keys, line_id)
     _lock(session)
     scope = f"line:{line_id}" if line_id is not None else "all"
     active = session.exec(
@@ -408,6 +419,36 @@ def start(session: Session, *, line_id: int | None = None, max_groups: int = 3) 
     result = receipt(session, run_id=run.id)
     result["pending_groups_at_start"] = len(pending)
     return result
+
+
+def _start_chosen(session: Session, group_keys: list[str], line_id: int | None) -> dict:
+    """Start, or resume, a review of exactly these groups, whatever their coverage."""
+    if line_id is not None:
+        raise UsageError("Give line_id or group_keys, not both.")
+    keys = list(dict.fromkeys(group_keys))
+    if not 1 <= len(keys) <= _MAX_CHOSEN_GROUPS:
+        raise UsageError(f"group_keys must name 1 to {_MAX_CHOSEN_GROUPS} groups.")
+    _lock(session)
+    scope = f"chosen:{_digest(sorted(keys))}"
+    active = session.exec(
+        select(OrganizationRun)
+        .where(
+            col(OrganizationRun.scope) == scope, col(OrganizationRun.status) == "active"
+        )
+        .order_by(col(OrganizationRun.id))
+    ).first()
+    if active is not None:
+        assert active.id is not None
+        return receipt(session, run_id=active.id)
+    view = View.load(session, keys=keys)
+    empty = [key for key in keys if not view.files(key)]
+    if empty:
+        raise UsageError(f"No filed files in {', '.join(empty)}.")
+    run = OrganizationRun(scope=scope, group_keys=keys)
+    session.add(run)
+    session.flush()
+    assert run.id is not None
+    return receipt(session, run_id=run.id)
 
 
 def inspect(

@@ -23,8 +23,9 @@ SQL writes or a conversational checklist for durable review state.
 Call `list_product_types` and search `list_product_lines` to learn the vocabulary.
 Call `organization_review_start` with the requested line's `line_id`, or without a
 scope for the whole catalog. The default pass selects three products or unassigned
-folders; use `max_groups` when the user requests a different batch size. An unfinished
-pass resumes automatically. If nothing needs examination, report that current
+folders; use `max_groups` when the user requests a different batch size. To review
+specific products instead, pass their keys as `group_keys` (`["product:<id>", ...]`).
+An unfinished pass resumes automatically. If nothing needs examination, report that current
 coverage is complete, without claiming the catalog is necessarily correct.
 
 For each remaining group, call `organization_review_group`. Its fingerprint represents

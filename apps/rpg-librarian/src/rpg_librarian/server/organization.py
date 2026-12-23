@@ -12,16 +12,25 @@ from .tools import _read, _write
 def register(mcp: FastMCP, catalog: Path) -> None:
     @mcp.tool
     def organization_review_start(
-        line_id: int | None = None, max_groups: int = 3
+        line_id: int | None = None,
+        max_groups: int = 3,
+        group_keys: list[str] | None = None,
     ) -> dict[str, Any]:
         """Start or resume a database-backed review of catalog organization.
 
         Select up to max_groups (1..20) products/unassigned folders not examined
         at their current fingerprint, never-examined first. An unfinished run for
         this scope is resumed, not replaced. With line_id, review only that line.
+        With group_keys, review exactly those groups, even if already examined.
         No catalog assignments change. Returns run_id, remaining_groups, resume_at.
         """
-        return _write(catalog, review.start, line_id=line_id, max_groups=max_groups)
+        return _write(
+            catalog,
+            review.start,
+            line_id=line_id,
+            max_groups=max_groups,
+            group_keys=group_keys,
+        )
 
     @mcp.tool
     def organization_review_group(
