@@ -15,15 +15,17 @@ from __future__ import annotations
 import argparse
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
-from sqlalchemy import exists
+from sqlalchemy import exists, func
 from sqlmodel import Session, col, select
+
+from rpg_librarian_tools.files import MediaType
 
 from ..db import session_scope
 from ..enrichment.base import FatalSourceError, Source
-from ..enrichment.queries import FileContext, PackFacts
+from ..enrichment.queries import FileContext, PackFacts, product_folders
 from ..enrichment.registry import SOURCES
 from ..entries import keyed_by_entry
 from ..error_rows import clear_error, record_error
@@ -38,6 +40,7 @@ from ..model import (
     FileTextAnalysis,
     Pack,
     Root,
+    RootKind,
 )
 from ..model.core import EntryMetadataBase, FileMetadataBase
 from ..observability import FileTracker, log_call_fields
@@ -46,6 +49,10 @@ from ..services.pack_info import pack_views
 
 # A pack's pooled text: its members' samples, documents first, up to this many chars.
 POOLED_TEXT_CHARS = 12_000
+# One catalog query answering for this many products is not about any of them: the sign
+# of a junk title, or of a query built from the wrong folder.
+REPEATED_QUERY_PRODUCTS = 10
+_SHOWN_REPEATED = 10
 
 
 @dataclass
@@ -59,13 +66,17 @@ class SourceStats:
     queries: int | None = None  # distinct requests, when entries share them
     skipped_reason: str | None = None
     stopped_reason: str | None = None
+    # Queries used by this run that answer for too many products -> how many.
+    repeated_queries: dict[str, int] = field(default_factory=dict)
 
 
 def _eligible(
     session: Session, source: Source, force: bool, entry_ids: list[int] | None = None
 ) -> list[FileContext]:
     """Files a source has not yet covered, as contexts, in catalog order."""
-    roots = {r.id: r.path for r in session.exec(select(Root)).all()}
+    all_roots = session.exec(select(Root)).all()
+    roots = {r.id: r.path for r in all_roots}
+    libraries = {r.id for r in all_roots if r.kind is RootKind.library}
     statement = (
         select(File, Entry, FileMetadata, FileText)
         .join(Entry, col(Entry.file_id) == col(File.id))
@@ -99,10 +110,12 @@ def _eligible(
                 isbn=text.isbn if text else None,
                 media_type=file.media_type.value if file.media_type else None,
                 sample_pages=(text.sample_pages or {}) if text else None,
+                library=file.root_id in libraries,
+                sources=frozenset({file.source}),
             )
         )
     if issubclass(source.table, EntryMetadataBase):
-        contexts += _pack_contexts(session, source, force, roots, entry_ids)
+        contexts += _pack_contexts(session, source, force, roots, libraries, entry_ids)
     return contexts
 
 
@@ -111,6 +124,7 @@ def _pack_contexts(
     source: Source,
     force: bool,
     roots: dict[int | None, str],
+    libraries: set[int | None],
     entry_ids: list[int] | None = None,
 ) -> list[FileContext]:
     """Packs a source has not yet covered, as contexts, in entry order."""
@@ -143,7 +157,9 @@ def _pack_contexts(
             .where(col(File.missing_since).is_(None))
             .order_by(col(File.relative_path))
         ).all()
-        folder = PurePosixPath(view.folder)
+        library = view.root_id in libraries
+        sources = frozenset(file.source for file, _, _ in members)
+        folders = product_folders(view.folder, library=library, sources=sources)
         titles = tuple(
             metadata.title
             for file, metadata, _ in members
@@ -162,12 +178,12 @@ def _pack_contexts(
                 relative_path=view.folder,
                 sample_pages=_pooled_text(view.folder, members),
                 pack=PackFacts(
-                    root_folder=folder.name or Path(root_path).name,
-                    parent_folder=""
-                    if str(folder.parent) == "."
-                    else folder.parent.name,
+                    root_folder=folders[-1] if folders else "",
+                    parent_folder=folders[-2] if len(folders) > 1 else "",
                     member_titles=titles,
                 ),
+                library=library,
+                sources=sources,
             )
         )
     return contexts
@@ -209,6 +225,34 @@ def _has_results(row: EntryMetadataBase | FileMetadataBase) -> bool:
     return True
 
 
+def _repeated_queries(
+    session: Session, source: Source, used: set[str]
+) -> dict[str, int]:
+    """Which of these queries answer for `REPEATED_QUERY_PRODUCTS` or more products,
+    most first. Counts the whole table, so a slow leak over many runs shows too. An
+    unfiled PDF counts as a product of its own. Only sources that look each PDF up by
+    name are checked: media files share a pack's Google query on purpose."""
+    table = source.table
+    if not used or not (
+        issubclass(table, EntryMetadataBase) and issubclass(table, EvidenceFields)
+    ):
+        return {}
+    products = func.count(
+        func.distinct(func.coalesce(col(Entry.product_id), -col(Entry.id)))
+    )
+    rows = session.exec(
+        select(col(table.query), products)
+        .join(Entry, col(Entry.id) == col(table.entry_id))
+        .join(File, col(File.id) == col(Entry.file_id))
+        .where(col(File.media_type) == MediaType.pdf)
+        .where(col(table.query) != "")
+        .group_by(col(table.query))
+        .having(products >= REPEATED_QUERY_PRODUCTS)
+        .order_by(products.desc())
+    ).all()
+    return {query: count for query, count in rows if query in used}
+
+
 def _run_source(
     session: Session, source: Source, args: argparse.Namespace
 ) -> SourceStats:
@@ -227,8 +271,6 @@ def _run_source(
     )
     context_prefix = getattr(args, "context_prefix", None)
     if context_prefix:
-        from dataclasses import replace
-
         everything = [
             replace(c, relative_path=c.relative_path.removeprefix(context_prefix + "/"))
             for c in everything
@@ -254,6 +296,7 @@ def _run_source(
     if queries is not None:
         stats.queries = len(set(queries))
     started: set[str] = set()
+    used: set[str] = set()
 
     total = stats.queries if stats.queries is not None else len(contexts)
     with track(
@@ -290,6 +333,8 @@ def _run_source(
                         assert context.file_id is not None  # packs have no file rows
                         row.file_id = context.file_id
                     session.merge(row)
+                    if isinstance(row, EvidenceFields):
+                        used.add(row.query)
                     clear_error(session, context.entry_id, source.stage)
                     if _has_results(row):
                         stats.with_results += 1
@@ -300,6 +345,7 @@ def _run_source(
                 started.add(queries[index - 1])
             done = len(started) if queries is not None else index
             progress(done, context.relative_path, stats.errors)
+    stats.repeated_queries = _repeated_queries(session, source, used)
     return stats
 
 
@@ -327,5 +373,9 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
         )
         if stats.stopped_reason:
             print(f"  warning: {name} stopped early: {stats.stopped_reason}")
+        for query, count in list(stats.repeated_queries.items())[:_SHOWN_REPEATED]:
+            print(f"  warning: {name} query {query!r} is shared by {count} products")
+        if (more := len(stats.repeated_queries) - _SHOWN_REPEATED) > 0:
+            print(f"  warning: {name} has {more} more shared queries")
     log_call_fields(sources={n: vars(s) for n, s in results.items()})
     return 0

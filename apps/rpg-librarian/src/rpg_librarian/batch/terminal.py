@@ -299,6 +299,12 @@ def metrics(record: dict) -> list[str]:
             result.append(f"{source}: " + " · ".join(parts))
             if values.get("stopped_reason"):
                 result.append(f"{source} stopped: {clean(values['stopped_reason'])}")
+            if repeated := values.get("repeated_queries"):
+                query, count = next(iter(repeated.items()))
+                result.append(
+                    f"{source}: {len(repeated):,} queries shared by many products, "
+                    f"such as {clean(query)!r} ({count:,})"
+                )
     else:
         parts = [
             f"{data[key]:,} {label}"

@@ -222,8 +222,14 @@ gets its own entry and the error). Correct packs with `create-pack FOLDER`,
 folder relative to its root.
 
 `enrich` looks each PDF up on its own, and each pack once: DriveThruRPG and RPGGeek by
-its folder name, its parent folder's name, both combined, then its member PDFs' titles;
-Google by its folder names (unless `find-packs` already stored that search); text
+a PDF's embedded title, then its filename; for a pack, by its folder name, then its
+member PDFs' titles. A folder name is only added to a name that means nothing without
+it ("Character Sheet"), never searched for alone: that finds the same unrelated
+products for every file below it. A file nothing identifies gets an empty row. Queries
+leave out the inbox folder of a source, the library's type folder, and generic names
+("Systems", "Maps"; see `GENERIC_NAMES`). A run warns, and counts as having issues,
+when a query it used answers for ten or more products. Google searches a pack by its
+folder names (unless `find-packs` already stored that search); text
 analysis from its members' pooled text samples, documents first. ISBN lookup never
 runs for packs. For loose non-PDF files (maps, tokens, art, audio) outside packs, only
 Google searches, once per folder group (the first three folders below the root) rather

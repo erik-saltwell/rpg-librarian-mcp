@@ -63,6 +63,8 @@ class GoogleSource:
 
     def fetch(self, context: FileContext) -> GoogleSearchResult | None:
         query = self.query(context)
+        if not query:  # nothing identifies it; recorded, so it is not asked again
+            return GoogleSearchResult(query="", results=[])
         if query not in self._outcomes:
             try:
                 self._outcomes[query] = self._search(query)

@@ -28,26 +28,18 @@ from sqlmodel import Session, col, select
 
 from rpg_librarian_tools.files import MediaType
 
-from ..enrichment.queries import folder_words, words_of
+from ..enrichment.queries import (
+    folder_words,
+    is_generic,
+    product_folders,
+    words_of,
+)
 from ..model import Disposition, File
 from ..paths import TRASH_DIRNAME
 
 # Gate and search defaults (plan decision 10), tuned on fixtures and a catalog copy.
 MIN_FILES = 3
 MEDIA_SHARE = 0.8
-# A folder named only like this is a section or a category, not a release: searching
-# for "Maps" tells the model nothing, so no search is made for it.
-GENERIC_NAMES = frozenset(
-    {
-        "3d", "art", "artwork", "assets", "audio", "battle maps", "battlemaps",
-        "bonus", "bw", "color", "colour", "day", "download", "downloads", "extras",
-        "files", "foundry", "fantasy grounds", "grid", "gridded", "gridless", "hd",
-        "images", "jpg", "jpeg", "map", "maps", "minis", "miniatures", "misc",
-        "models", "music", "night", "no grid", "other", "pdf", "pdfs", "png", "print",
-        "roll20", "sd", "sfx", "sound effects", "stl", "stls", "textures", "tiles",
-        "token", "tokens", "various", "vtt", "webp",
-    }
-)  # fmt: skip
 # Sibling folder names that mark variants of the same files.
 VARIANT_WORDS = (
     {"day", "night"},
@@ -178,17 +170,15 @@ def passes_gate(node: FolderNode) -> bool:
     return media / len(files) >= MEDIA_SHARE
 
 
-def is_generic(name: str) -> bool:
-    return words_of(name).casefold() in GENERIC_NAMES
-
-
-def search_query(node: FolderNode) -> str | None:
-    """The folder's words with its parent's, or None for a generic folder name."""
-    if not node.path or is_generic(node.name):
+def search_query(node: FolderNode, *, library: bool) -> str | None:
+    """The folder's words with its parent's, or None for a folder that names no product:
+    a generic name ("Maps"), a source's own inbox folder, a library type folder."""
+    folders = product_folders(
+        node.path, library=library, sources={f.source for f in node.all_files()}
+    )
+    if not folders or is_generic(node.name):
         return None
-    parent = PurePosixPath(node.path).parent
-    folders = [node.name] if str(parent) == "." else [parent.name, node.name]
-    return folder_words(folders) or None
+    return folder_words(folders[-2:]) or None
 
 
 def _media(file: File) -> str:

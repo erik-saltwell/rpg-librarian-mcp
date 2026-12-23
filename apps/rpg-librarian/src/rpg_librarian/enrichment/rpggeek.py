@@ -54,8 +54,8 @@ class RpggeekSource:
         token = os.environ.get(_ENV)
         ladder = pack_ladder(context.pack) if context.pack else name_ladder(context)
         queries = [q for q in (context.isbn, *ladder) if q]
-        if not queries:
-            return None
+        if not queries:  # nothing identifies it; recorded, so it is not asked again
+            return RpggeekResult(query="", results=[])
         try:
             query, candidates = try_queries(
                 queries,

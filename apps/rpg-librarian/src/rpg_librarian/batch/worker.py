@@ -29,6 +29,7 @@ def has_issues(name: str, metrics: dict) -> bool:
             value.get("errors")
             or value.get("stopped_reason")
             or value.get("skipped_reason")
+            or value.get("repeated_queries")
             for value in metrics.get("sources", {}).values()
         )
     if name == "reorganize":

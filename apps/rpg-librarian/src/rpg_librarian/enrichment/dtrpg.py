@@ -52,8 +52,8 @@ class DtrpgSource:
     def fetch(self, context: FileContext) -> DtrpgResult | None:
         ladder = pack_ladder(context.pack) if context.pack else name_ladder(context)
         queries = list(dict.fromkeys(_DASHES.sub(" - ", q) for q in ladder))
-        if not queries:
-            return None
+        if not queries:  # nothing identifies it; recorded, so it is not asked again
+            return DtrpgResult(query="", results=[])
         api_key = os.environ[_ENV]
         try:
             query, products = try_queries(queries, lambda q: _search(q, api_key))

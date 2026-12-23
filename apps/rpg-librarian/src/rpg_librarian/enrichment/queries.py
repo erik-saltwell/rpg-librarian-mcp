@@ -4,9 +4,11 @@ is stored with its results so it can be inspected."""
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+
+from ..paths import TRASH_DIRNAME
 
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SEPARATORS = re.compile(r"[_\-\s]+")
@@ -21,15 +23,41 @@ MAX_ATTEMPTS = 4  # requests per file per source, at most
 # `<game>/<pack>/<section>` in a dump. Deeper folders split one pack into many.
 PACK_DEPTH = 3
 _MAX_PACK_QUERY_WORDS = 16
+# Names that say what kind of thing something is, not which product it is: a category
+# or section folder, or a title left behind by a layout tool. Searched for alone, one
+# matches the same unrelated products for every file that has it. Compared by
+# `is_generic`, so case, punctuation, and numbers ("Page 01") do not matter.
+GENERIC_NAMES = frozenset(
+    {
+        "3d", "acdsee print job", "adobe photoshop pdf", "adventure", "adventures",
+        "adventures and scenarios", "art", "artwork", "assets", "audio", "battle maps",
+        "battlemaps", "bonus", "book", "books", "bw", "character sheet",
+        "character sheets", "color", "colour", "core", "core book", "core rulebook",
+        "core rulebooks", "core rules", "cover", "day", "document", "document1",
+        "download", "downloads", "extras", "fantasy grounds", "files", "foundry",
+        "full page fax print", "full page photo", "game", "games", "generic",
+        "gm screen", "grid", "gridded", "gridless", "handout", "handouts", "hd",
+        "images", "inbox", "instructions", "interior", "jpeg", "jpg", "layout",
+        "manual", "map", "maps", "microsoft word document1", "miniatures", "minis",
+        "misc", "models", "modules", "music", "new folder", "night", "no grid", "other",
+        "page", "pages", "pdf", "pdfs", "player and gm aids", "png",
+        "powerpoint presentation", "preview", "previews", "print", "resources",
+        "roll20", "rpg", "rpgs", "rulebook", "rules", "scenarios", "sd", "settings",
+        "settings and sourcebooks", "sfx", "sound effects", "sourcebooks", "stl",
+        "stls", "supplements", "system", "system agnostic", "systems", "textures",
+        "tiles", "title", "token", "tokens", "untitled", "various", "vtt", "webp",
+    }
+)  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
 class PackFacts:
     """What identifies a pack: its root folder's name and its parent's (the pack's
-    identity is collective), and the embedded titles of its member PDFs."""
+    identity is collective), and the embedded titles of its member PDFs. Both names
+    come from `product_folders`, so either is "" when no folder names a product."""
 
     root_folder: str
-    parent_folder: str  # "" when the pack's root sits directly in a source folder
+    parent_folder: str
     member_titles: tuple[str, ...] = ()
 
 
@@ -50,6 +78,49 @@ class FileContext:
     # None: the file has no `file_text` row (unsupported media, or unreadable).
     sample_pages: dict[str, str] | None = None
     pack: PackFacts | None = None
+    library: bool = False  # in the library root, whose top folder is a product type
+    sources: frozenset[str] = frozenset()  # the intakes it came from
+
+    @property
+    def folders(self) -> tuple[str, ...]:
+        """The folders above this file that can name its product, from the top down."""
+        return product_folders(
+            str(PurePosixPath(self.relative_path).parent),
+            library=self.library,
+            sources=self.sources,
+        )
+
+
+def product_folders(
+    folder: str, *, library: bool, sources: Collection[str]
+) -> tuple[str, ...]:
+    """The parts of a root-relative folder that can name a product, from the top down.
+
+    Every query takes its folder names from here. Left out are the folders this
+    application made (the library's type folder, an inbox source's folder, everything
+    under `.trash/`), hidden folders, and generic folders above the first real name
+    ("Systems/City of Mist"). Generic folders below it stay: they are sections of a
+    product, which some queries use.
+    """
+    parts = PurePosixPath(folder).parts
+    if parts[:1] == (TRASH_DIRNAME,):
+        return ()
+    if parts and (library or parts[0] in sources):
+        parts = parts[1:]
+    named = [part for part in parts if not part.startswith(".")]
+    while named and is_generic(named[0]):
+        named.pop(0)
+    return tuple(named)
+
+
+def is_generic(name: str) -> bool:
+    """Whether a folder name, title, or filename stem cannot identify a product: it is
+    one of `GENERIC_NAMES` or empty, once numbers are left out."""
+    for spelling in (name, words_of(name)):  # "PowerPoint", and "CoreRules" split
+        words = [w for w in comparable_name(spelling).split() if not w.isdigit()]
+        if not words or " ".join(words) in GENERIC_NAMES:
+            return True
+    return False
 
 
 def _words(text: str) -> str:
@@ -62,7 +133,8 @@ def _stem_words(relative_path: str) -> str:
 
 def _usable_title(title: str | None) -> str:
     cleaned = (title or "").strip()
-    return "" if _EXTENSION_SUFFIX.search(cleaned) else cleaned
+    junk = _EXTENSION_SUFFIX.search(cleaned) or is_generic(cleaned)
+    return "" if junk else cleaned
 
 
 def is_product_document(context: FileContext) -> bool:
@@ -82,8 +154,16 @@ def is_product_document(context: FileContext) -> bool:
 
 
 def top_level_folder(context: FileContext) -> str:
-    parts = PurePosixPath(context.relative_path).parts
-    return _words(parts[0]) if len(parts) > 1 else ""
+    return _words(context.folders[0]) if context.folders else ""
+
+
+def _specific(name: str, folders: Sequence[str]) -> str:
+    """A name fit to search for alone, else that name with the nearest folder that
+    names something ("Fading Suns Character Sheet"), else ""."""
+    if not is_generic(name):
+        return name
+    folder = next((f for f in reversed(folders) if not is_generic(f)), None)
+    return folder_words([folder, name]) if folder else ""
 
 
 def name_query(context: FileContext) -> str:
@@ -91,9 +171,8 @@ def name_query(context: FileContext) -> str:
     title = _usable_title(context.title)
     if title:
         return title
-    path = PurePosixPath(context.relative_path)
     stem = _stem_words(context.relative_path)
-    parent = _words(path.parent.name) if path.parent.name else ""
+    parent = _words(context.folders[-1]) if context.folders else ""
     # Skip a parent folder that only repeats the filename (or the other way round).
     repeats = (
         parent.casefold() in stem.casefold() or stem.casefold() in parent.casefold()
@@ -104,19 +183,14 @@ def name_query(context: FileContext) -> str:
 def pack_query(context: FileContext) -> str:
     """The pack a non-document file belongs to, as one query shared by all its files.
 
-    The words of the first `PACK_DEPTH` folders, without hidden folders (`.trash`),
-    store order ids, or repeated words: "Heart The City Beneath/Heart The City Beneath -
-    Map Set" becomes "Heart The City Beneath Map Set". Empty for a file with no folder.
+    The words of the first `PACK_DEPTH` product folders, without store order ids or
+    repeated words: "Heart The City Beneath/Heart The City Beneath - Map Set" becomes
+    "Heart The City Beneath Map Set". Empty for a file whose folders name no product.
     """
-    folders = [
-        folder
-        for folder in PurePosixPath(context.relative_path).parent.parts
-        if not folder.startswith(".")
-    ][:PACK_DEPTH]
-    return folder_words(folders)
+    return folder_words(context.folders[:PACK_DEPTH])
 
 
-def folder_words(folders: list[str]) -> str:
+def folder_words(folders: Sequence[str]) -> str:
     """The words of some folder names, in order, without store order ids or repeated
     words, capped at a query's length: "Heart The City Beneath", "Heart The City Beneath
     - Map Set" give "Heart The City Beneath Map Set"."""
@@ -136,20 +210,21 @@ def words_of(name: str) -> str:
 
 
 def pack_ladder(pack: PackFacts) -> list[str]:
-    """Queries for a strict catalog search for a pack: its root folder's name, then its
-    parent's, then the two combined, then its member PDFs' embedded titles. File stems
-    are never used: a pack's files have no identity of their own."""
-    candidates = [words_of(pack.root_folder), words_of(pack.parent_folder)]
-    candidates.append(
-        folder_words([f for f in (pack.parent_folder, pack.root_folder) if f])
+    """Queries for a strict catalog search for a pack: its root folder's name (with its
+    parent's when it is only "Maps"), then its member PDFs' embedded titles. The parent
+    is never searched for alone: it is usually a game line, whose products are not this
+    pack. File stems are never used: a pack's files have no identity of their own."""
+    return _ladder(
+        [
+            _specific(words_of(pack.root_folder), [pack.parent_folder]),
+            *(_usable_title(title) for title in pack.member_titles),
+        ]
     )
-    candidates += [_usable_title(title) for title in pack.member_titles]
-    ladder: list[str] = []
-    for candidate in candidates:
-        candidate = candidate.strip()
-        if len(candidate) >= _MIN_QUERY_LENGTH and candidate not in ladder:
-            ladder.append(candidate)
-    return ladder
+
+
+def _ladder(candidates: Sequence[str]) -> list[str]:
+    stripped = (candidate.strip() for candidate in candidates)
+    return list(dict.fromkeys(c for c in stripped if len(c) >= _MIN_QUERY_LENGTH))
 
 
 def pack_google_query(pack: PackFacts) -> str:
@@ -165,22 +240,21 @@ def comparable_name(name: str) -> str:
 
 
 def name_ladder(context: FileContext) -> list[str]:
-    """Queries for a strict catalog search, simplest-to-most-general, without repeats.
+    """Queries for a strict catalog search: the embedded title, then the filename stem.
 
     DriveThruRPG and RPGGeek match on *every* word, so a query padded with an author
-    or a generic folder ("Core Rules") finds nothing where the bare product name
-    finds it. So: the embedded title, then the filename stem, then each ancestor
-    folder from the top down (a top-level folder is usually the product or line).
+    or a folder finds nothing where the bare product name finds it. A folder is added
+    only to a stem that means nothing without one ("Character Sheet"), and is never
+    searched for alone: that always finds something, but the same something for every
+    file below it, which reads as a match and is not one. Empty when nothing about the
+    file can identify it.
     """
-    path = PurePosixPath(context.relative_path)
-    candidates = [_usable_title(context.title), _stem_words(context.relative_path)]
-    candidates += [_words(folder) for folder in path.parent.parts]
-    ladder: list[str] = []
-    for candidate in candidates:
-        candidate = candidate.strip()
-        if len(candidate) >= _MIN_QUERY_LENGTH and candidate not in ladder:
-            ladder.append(candidate)
-    return ladder
+    return _ladder(
+        [
+            _usable_title(context.title),
+            _specific(_stem_words(context.relative_path), context.folders),
+        ]
+    )
 
 
 def try_queries[T](
@@ -204,7 +278,8 @@ def google_query(context: FileContext) -> str:
 
     For a product document the top-level folder (nearly always the product or line) is
     appended when the query does not already contain it: Google tolerates extra words,
-    and it rescues generic or junk titles ("Series Worksheet", "Sheet1-1").
+    and it rescues generic or junk titles ("Series Worksheet", "Sheet1-1"). Empty when
+    nothing about the file can identify it.
     """
     if context.isbn:
         return context.isbn
@@ -216,4 +291,4 @@ def google_query(context: FileContext) -> str:
         and folder.casefold() not in query.casefold()
     ):
         query = f"{query} {folder}"
-    return query
+    return "" if is_generic(query) else query

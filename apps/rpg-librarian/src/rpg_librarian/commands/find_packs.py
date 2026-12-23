@@ -66,6 +66,7 @@ from ..model import (
     Pack,
     PackFormation,
     Root,
+    RootKind,
 )
 from ..observability import log_call_fields
 from ..progress import report
@@ -109,6 +110,7 @@ class Finder:
         elif (reason := serper_available()) is not None:
             self.stats.search_disabled = reason
         self.labels: dict[int, str] = {}
+        self.library_roots: set[int] = set()
         self.decisions: dict[int, int | None] = {}  # loose file id -> product id
         self.pack_roots: set[tuple[int, str]] = set()
         self.judgments: dict[tuple[int, str], FolderJudgment] = {}
@@ -134,6 +136,9 @@ class Finder:
 
     def load(self, roots: list[Root]) -> dict[int, FolderNode]:
         self.labels = {r.id: r.label or Path(r.path).name for r in roots if r.id}
+        self.library_roots = {
+            r.id for r in roots if r.id and r.kind is RootKind.library
+        }
         root_ids = list(self.labels)
         files = list(
             self.session.exec(
@@ -323,7 +328,7 @@ class Finder:
         if self.stats.search_disabled:
             return None
         self.progress(f"Search evidence: {node.path}", force=True)
-        query = search_query(node)
+        query = search_query(node, library=node.root_id in self.library_roots)
         if query is None:
             self.stats.searches_skipped += 1
             return None
