@@ -13,6 +13,10 @@ from sqlmodel import Session, create_engine
 
 from .errors import CatalogNotFoundError
 
+# How long to wait for another process's transaction. SQLite's default of 5 seconds can
+# run out while a parallel repair and another command are both using the catalog.
+_LOCK_WAIT_SECONDS = 60
+
 
 def upgrade(db_path: Path) -> None:
     """Create the catalog if needed and migrate it to the current schema."""
@@ -26,7 +30,9 @@ def upgrade(db_path: Path) -> None:
 
 
 def create_catalog_engine(db_path: Path) -> Engine:
-    engine = create_engine(f"sqlite:///{db_path}")
+    engine = create_engine(
+        f"sqlite:///{db_path}", connect_args={"timeout": _LOCK_WAIT_SECONDS}
+    )
 
     @event.listens_for(engine, "connect")
     def _enable_foreign_keys(dbapi_connection, connection_record):

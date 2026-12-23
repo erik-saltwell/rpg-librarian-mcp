@@ -273,6 +273,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --repair: redo those searches and replace their rows.",
     )
+    verbs["enrich"].add_argument(
+        "--parallel",
+        action="store_true",
+        help="With --repair --apply: run every source at once.",
+    )
     up = verbs["update-product"]
     up.add_argument(
         "entry_ids", type=int, nargs="+", help="Ids of the entries to update."

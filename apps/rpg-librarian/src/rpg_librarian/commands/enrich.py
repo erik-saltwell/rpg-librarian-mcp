@@ -17,6 +17,7 @@ Evidence is candidate signal for the LLM session, never an asserted identificati
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -29,6 +30,7 @@ from rpg_librarian_tools.files import MediaType
 
 from ..db import session_scope
 from ..enrichment.base import FatalSourceError, SearchSource, Source
+from ..enrichment.parallel import Job, run_jobs, split
 from ..enrichment.queries import FileContext, PackFacts, product_folders
 from ..enrichment.registry import SOURCES
 from ..enrichment.repair import is_trashed, names_intake
@@ -400,8 +402,11 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
         raise UsageError("--limit must be at least 1.")
     # Callers inside the application build their own arguments, without these two.
     repair, apply = getattr(args, "repair", False), getattr(args, "apply", False)
+    parallel = getattr(args, "parallel", False)
     if apply and not repair:
         raise UsageError("--apply only goes with --repair.")
+    if parallel and not apply:
+        raise UsageError("--parallel only goes with --repair --apply.")
     if not repair:
         return _run_sources(args, catalog_path, names)
 
@@ -414,7 +419,60 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
     if not apply:
         return _preview_repairs(args, catalog_path, names)
     with catalog_job_lock(catalog_path):  # a nightly sync must not run alongside
+        if parallel:
+            return _repair_in_parallel(args, catalog_path, names)
         return _run_sources(args, catalog_path, names)
+
+
+def _repair_in_parallel(
+    args: argparse.Namespace, catalog_path: Path, names: Sequence[str]
+) -> int:
+    """Redo the chosen sources' bad rows with every source running at once."""
+    results: dict[str, SourceStats] = {}
+    jobs: list[Job] = []
+    with session_scope(catalog_path) as session:
+        for name, source in SOURCES.items():
+            if name not in names or not isinstance(source, SearchSource):
+                continue
+            if reason := source.unavailable_reason():
+                results[name] = SourceStats(skipped_reason=reason)
+                continue
+            found = _repairs(session, source, getattr(args, "entry_ids", None))
+            entry_ids = [c.entry_id for c in found.contexts]
+            results[name] = SourceStats(eligible=len(entry_ids))
+            jobs += split(name, entry_ids[: args.limit])
+
+    failed = False
+    outcomes = run_jobs(jobs, catalog_path, _repair_job)
+    for job, outcome in zip(jobs, outcomes, strict=True):
+        if isinstance(outcome, BaseException):
+            failed = True
+            print(f"error: {job.label} failed: {outcome!r}", file=sys.stderr)
+        else:
+            _add_stats(results[job.source], outcome)
+    _report_sources(results)
+    return 1 if failed else 0
+
+
+def _repair_job(job: Job, catalog_path: Path) -> SourceStats:
+    """One process's share of a parallel repair."""
+    args = argparse.Namespace(
+        entry_ids=job.entry_ids, repair=True, force=False, limit=None
+    )
+    # Already migrated by the parent, and processes must not migrate at once.
+    with session_scope(catalog_path, migrate=False) as session:
+        return _run_source(session, SOURCES[job.source], args)
+
+
+def _add_stats(total: SourceStats, part: SourceStats) -> None:
+    total.attempted += part.attempted
+    total.with_results += part.with_results
+    total.empty += part.empty
+    total.errors += part.errors
+    if part.queries is not None:
+        total.queries = (total.queries or 0) + part.queries
+    total.stopped_reason = total.stopped_reason or part.stopped_reason
+    total.repeated_queries |= part.repeated_queries
 
 
 def _preview_repairs(
@@ -453,7 +511,11 @@ def _run_sources(
         for name in SOURCES:  # fixed run order, whatever order --source was given in
             if name in names:
                 results[name] = _run_source(session, SOURCES[name], args)
+    _report_sources(results)
+    return 0
 
+
+def _report_sources(results: dict[str, SourceStats]) -> None:
     for name, stats in results.items():
         if stats.skipped_reason:
             print(f"{name}: skipped ({stats.skipped_reason})")
@@ -471,4 +533,3 @@ def _run_sources(
         if (more := len(stats.repeated_queries) - _SHOWN_REPEATED) > 0:
             print(f"  warning: {name} has {more} more shared queries")
     log_call_fields(sources={n: vars(s) for n, s in results.items()})
-    return 0
