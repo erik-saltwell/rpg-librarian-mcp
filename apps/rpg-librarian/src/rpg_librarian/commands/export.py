@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-from sqlmodel import col, select
+from sqlmodel import col, delete, func, select
 
 from ..db import session_scope
 from ..errors import UsageError
@@ -83,6 +83,60 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
         return _export(args, catalog_path, destination, since)
     with catalog_job_lock(catalog_path):
         return _export(args, catalog_path, destination, since)
+
+
+def clear_records(args: argparse.Namespace, catalog_path: Path) -> int:
+    destination = args.destination.expanduser().resolve()
+    if args.dry_run:
+        return _clear_records(catalog_path, destination, dry_run=True)
+    with catalog_job_lock(catalog_path):
+        return _clear_records(catalog_path, destination, dry_run=False)
+
+
+def _clear_records(catalog_path: Path, destination: Path, *, dry_run: bool) -> int:
+    key = str(destination)
+    known: list[tuple[str, int]] = []
+    with session_scope(catalog_path, migrate=not dry_run) as session:
+        if dry_run:
+            count = session.exec(
+                select(func.count())
+                .select_from(ExportRecord)
+                .where(col(ExportRecord.destination) == key)
+            ).one()
+        else:
+            result = session.exec(
+                delete(ExportRecord).where(col(ExportRecord.destination) == key)
+            )
+            count = result.rowcount or 0
+        if count == 0:
+            known = list(
+                session.exec(
+                    select(ExportRecord.destination, func.count())
+                    .group_by(col(ExportRecord.destination))
+                    .order_by(col(ExportRecord.destination))
+                ).all()
+            )
+    log_call_fields(destination=key, cleared=count, dry_run=dry_run)
+    noun = "record" if count == 1 else "records"
+    if count == 0:
+        prefix = "dry run: " if dry_run else ""
+        print(f"{prefix}no export records for {destination}")
+        if known:
+            print("Recorded destinations:")
+            for path, total in known:
+                label = "record" if total == 1 else "records"
+                print(f"  {path} ({total} {label})")
+    elif dry_run:
+        print(
+            f"dry run: would clear {count} export {noun} for {destination} "
+            "(files on disk are not touched)"
+        )
+    else:
+        print(
+            f"cleared {count} export {noun} for {destination} "
+            "(files on disk were not touched)"
+        )
+    return 0
 
 
 def _export(

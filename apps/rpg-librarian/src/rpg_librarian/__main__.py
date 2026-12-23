@@ -65,6 +65,7 @@ _VERBS = {
     "list-lines": "Product lines with aliases.",
     "reorganize": "Make the share match the catalog.",
     "export": "Copy filed library files to a folder, each file once per folder.",
+    "clear-export-records": "Clear recorded export history for a destination folder.",
     "intake": "List, declare or backfill the names that record where files came from.",
     "sanitize-filenames": "Preview or apply library filename cleanup.",
     "serve": "Run the MCP server on stdio.",
@@ -112,6 +113,7 @@ _HANDLERS: dict[str, Handler] = {
     "list-lines": tools.list_lines,
     "reorganize": reorganize.run,
     "export": export.run,
+    "clear-export-records": export.clear_records,
     "intake": intake.run,
     "sanitize-filenames": sanitize_filenames.run,
     "serve": serve.run,
@@ -370,6 +372,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="List what would be copied, and change nothing.",
+    )
+    ce = verbs["clear-export-records"]
+    ce.add_argument(
+        "destination",
+        type=Path,
+        help="The destination folder whose export records to clear.",
+    )
+    ce.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show how many export records would be cleared, and change nothing.",
     )
     it = verbs["intake"]
     it.add_argument("action", choices=["list", "add", "remove", "backfill"])

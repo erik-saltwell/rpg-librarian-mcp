@@ -768,3 +768,15 @@ rpg-librarian export OUT --since 2026-12-01T00:00   # local time unless a zone i
 `--source` or `--since` is required (or `--all`) so an unfiltered export cannot happen
 by accident. The destination must not overlap a registered root. A non-dry run takes
 the catalog orchestration lock, so it cannot run during a batch or source sync.
+
+To forget what has been exported to a destination folder so a later `export` can copy
+matching files there again, clear its records:
+
+```bash
+rpg-librarian clear-export-records /phinneas/rpg/outbox/brendan --dry-run
+rpg-librarian clear-export-records /phinneas/rpg/outbox/brendan
+```
+
+This deletes only the `export_record` rows for that folder and leaves files on disk
+untouched. If identical copies are still in the destination, the next `export` verifies
+and re-records them without overwriting; different files are still refused.
