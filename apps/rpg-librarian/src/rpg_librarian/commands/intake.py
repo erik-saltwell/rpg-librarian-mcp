@@ -22,7 +22,7 @@ from sqlmodel import col, func, select
 from ..db import session_scope
 from ..errors import UsageError
 from ..intake import MANUAL
-from ..model import File
+from ..model import File, Root, RootKind
 from ..observability import log_call_fields
 from ..sync.registry import Registry, valid_name
 
@@ -44,11 +44,13 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
             raise UsageError(f"{MANUAL!r} is reserved for files with no named intake.")
         if name in intakes:
             print(f"{name} is already a declared intake.")
-            return 0
-        intakes.append(name)
-        intakes.sort()
-        registry.save()
-        print(f"Declared intake {name}: files scanned below inbox/{name}/ get it.")
+        else:
+            intakes.append(name)
+            intakes.sort()
+            registry.save()
+            print(f"Declared intake {name}: files scanned below inbox/{name}/ get it.")
+        if marked := _mark_waiting(name, catalog_path):
+            print(f"Marked {marked} manual files already below inbox/{name}/.")
         return 0
     if name not in intakes:
         raise UsageError(f"{name} is not a declared intake.")
@@ -56,6 +58,22 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
     registry.save()
     print(f"Removed intake {name}; files already recorded with it keep it.")
     return 0
+
+
+def _mark_waiting(name: str, catalog_path: Path) -> int:
+    """Give the name to files scanned before it was declared and still in the inbox."""
+    with session_scope(catalog_path) as session:
+        files = session.exec(
+            select(File)
+            .join(Root, col(Root.id) == col(File.root_id))
+            .where(col(Root.kind) == RootKind.staging)
+            .where(col(File.source) == MANUAL)
+            .where(func.lower(col(File.relative_path)).startswith(f"{name.lower()}/"))
+        ).all()
+        for file in files:
+            file.source = name
+            session.add(file)
+        return len(files)
 
 
 def _list(registry: Registry, catalog_path: Path) -> int:

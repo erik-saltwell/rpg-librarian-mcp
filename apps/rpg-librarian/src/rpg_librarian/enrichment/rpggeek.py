@@ -17,13 +17,13 @@ from ..model import ProcessingStage, RpggeekResult
 from ..observability import log_file_fields, log_file_stage
 from ..progress import warning
 from .base import FatalSourceError
+from .cleaned import CleanedNames, cleaned_names, search_names
 from .queries import (
     FileContext,
     comparable_name,
     is_product_document,
     name_ladder,
     pack_ladder,
-    try_queries,
 )
 
 _ENV = "RPGGEEK_BEARER_TOKEN"
@@ -63,23 +63,32 @@ class RpggeekSource:
         return is_product_document(context) or context.pack is not None
 
     def queries(self, context: FileContext) -> list[str]:
+        exact, cleaned = self._names(context)
+        return [*exact, *cleaned.queries]
+
+    def _names(self, context: FileContext) -> tuple[list[str], CleanedNames]:
         ladder = pack_ladder(context.pack) if context.pack else name_ladder(context)
-        return [q for q in (context.isbn, *ladder) if q]
+        exact = [q for q in (context.isbn, *ladder) if q]
+        return exact, cleaned_names(context, exact)
 
     def fetch(self, context: FileContext) -> RpggeekResult | None:
         token = os.environ.get(_ENV)
-        queries = self.queries(context)
+        exact, cleaned = self._names(context)
         refusals: list[dict[str, Any]] = []
-        if not queries:  # nothing identifies it; recorded, so it is not asked again
+        if (
+            not exact and not cleaned.queries
+        ):  # nothing identifies it; recorded, so it is not asked again
             return RpggeekResult(query="", results=[])
         try:
-            query, candidates = try_queries(
-                queries,
+            query, candidates = search_names(
+                exact,
+                cleaned,
                 lambda q: _patiently(
                     f"search {q!r}",
                     lambda: search(q, _CANDIDATES, bearer_token=token),
                     refusals,
                 ),
+                lambda candidate: candidate.name,
             )
             results: list[dict] = [
                 {

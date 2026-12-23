@@ -105,8 +105,12 @@ def product_folders(
     parts = PurePosixPath(folder).parts
     if parts[:1] == (TRASH_DIRNAME,):
         return ()
-    if parts and (library or parts[0] in sources):
+    if library:
         parts = parts[1:]
+    else:  # a dump can hold the source's folder again, or spell it "Mouse"
+        names = {source.casefold() for source in sources}
+        while parts and parts[0].casefold() in names:
+            parts = parts[1:]
     named = [part for part in parts if not part.startswith(".")]
     while named and is_generic(named[0]):
         named.pop(0)

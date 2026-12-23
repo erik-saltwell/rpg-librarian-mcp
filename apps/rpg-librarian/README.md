@@ -225,7 +225,12 @@ folder relative to its root.
 a PDF's embedded title, then its filename; for a pack, by its folder name, then its
 member PDFs' titles. A folder name is only added to a name that means nothing without
 it ("Character Sheet"), never searched for alone: that finds the same unrelated
-products for every file below it. A file nothing identifies gets an empty row. Queries
+products for every file below it. If those find nothing, DriveThruRPG and RPGGeek are
+asked for cleaned names (`enrichment/cleaned.py`): without "[OEF]", "linked and layered"
+or "v1.0", the last part of the name, and the filed product folder's name. A hit for a
+cleaned name is kept only if it has one of the item's names as its title or as whole
+parts of it. The folder name comes from earlier filing, so a match on it alone does not
+confirm that filing. A file nothing identifies gets an empty row. Queries
 leave out the inbox folder of a source, the library's type folder, and generic names
 ("Systems", "Maps"; see `GENERIC_NAMES`). A run warns, and counts as having issues,
 when a query it used answers for ten or more products. Google searches a pack by its
@@ -758,7 +763,9 @@ scan or quick-dedupe creates its catalog row and kept when the file later moves.
 intake time is the row's `created_at`. A file found below `inbox/<name>/` gets `<name>`
 when that name is a registered sync source (sources publish into `inbox/<source>/`) or
 a declared intake name. Everything else, including files at the inbox root and folders
-dropped by hand, is `manual`.
+dropped by hand, is `manual`. The folder name's case does not matter. `scan` warns about
+a named inbox folder, other than `manual/`, that is not declared; declaring it also marks
+its files that are still in the inbox.
 
 ```bash
 rpg-librarian intake add mouse          # files scanned below inbox/mouse/ get "mouse"

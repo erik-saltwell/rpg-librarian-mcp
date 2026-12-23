@@ -31,6 +31,8 @@ from __future__ import annotations
 import argparse
 import shutil
 import tempfile
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -48,7 +50,7 @@ from ..error_rows import clear_error, record_error
 from ..errors import UsageError
 from ..infrastructure.isolated_worker import IsolatedWorkerPool, WorkerPool
 from ..infrastructure.walk import walk_files
-from ..intake import known_sources, source_for
+from ..intake import known_sources, source_for, undeclared_folder
 from ..membership import join, own_entry
 from ..metadata.extractors import generate_extractor
 from ..metadata.extractors.pdf_extractor import PdfExtractor
@@ -83,7 +85,7 @@ from ..observability import (
     mark_file_error,
 )
 from ..paths import TRASH_DIRNAME
-from ..progress import activity, report, track
+from ..progress import activity, report, track, warning
 from ..services.duplicates import duplicate_rank
 
 # Per-file tables that `scan` owns and replaces on every (re)extraction.
@@ -140,6 +142,8 @@ class ScanStats:
     detached: int = 0  # pack members taken out of their pack by a scan error
     joined: int = 0  # new files that joined the pack whose folder they arrived in
     unreachable_roots: list[str] = field(default_factory=list)
+    # Named inbox folders that are not a declared intake -> files in them.
+    undeclared_folders: dict[str, int] = field(default_factory=dict)
 
 
 class Scanner:
@@ -348,6 +352,13 @@ class Scanner:
         finally:
             log_file_stage("cleanup")
             local.unlink(missing_ok=True)
+
+    def note_undeclared(self, listing: Iterable[str]) -> None:
+        found = (undeclared_folder(path, self.known_sources) for path in listing)
+        counts = Counter(folder for folder in found if folder is not None)
+        for folder in counts:
+            warning(f"Inbox folder {folder} is not a declared intake")
+        self.stats.undeclared_folders.update(counts)
 
     def _new_row(self, root: Root, relative: str, size: int, mtime: int) -> File:
         assert root.id is not None
@@ -715,6 +726,8 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
             for root in roots:
                 listing = listings[root.id]
                 if listing is not None:
+                    if root.kind is RootKind.staging:
+                        scanner.note_undeclared(listing)
                     scanner.process_root(root, listing)
     finally:
         pool.close()
@@ -730,4 +743,10 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
     )
     for path in s.unreachable_roots:
         print(f"warning: root {path} is unreachable; its files were not marked missing")
+    for folder, count in s.undeclared_folders.items():
+        print(
+            f"warning: inbox folder {folder!r} ({count} files) is not a declared "
+            "intake; its files are recorded as manual, and searches take its name for "
+            f"a product's. If it is an intake, run `intake add {folder}`."
+        )
     return 0

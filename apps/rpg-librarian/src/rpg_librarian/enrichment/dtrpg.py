@@ -14,12 +14,12 @@ from rpg_librarian_tools.errors import (
 from ..model import DtrpgResult, ProcessingStage
 from ..observability import log_file_fields
 from .base import FatalSourceError
+from .cleaned import CleanedNames, cleaned_names, search_names
 from .queries import (
     FileContext,
     is_product_document,
     name_ladder,
     pack_ladder,
-    try_queries,
 )
 
 _ENV = "DTRPG_API_KEY"
@@ -50,16 +50,25 @@ class DtrpgSource:
         return is_product_document(context) or context.pack is not None
 
     def queries(self, context: FileContext) -> list[str]:
+        exact, cleaned = self._names(context)
+        return [*exact, *cleaned.queries]
+
+    def _names(self, context: FileContext) -> tuple[list[str], CleanedNames]:
         ladder = pack_ladder(context.pack) if context.pack else name_ladder(context)
-        return list(dict.fromkeys(_DASHES.sub(" - ", q) for q in ladder))
+        exact = list(dict.fromkeys(_DASHES.sub(" - ", q) for q in ladder))
+        return exact, cleaned_names(context, exact)
 
     def fetch(self, context: FileContext) -> DtrpgResult | None:
-        queries = self.queries(context)
-        if not queries:  # nothing identifies it; recorded, so it is not asked again
+        exact, cleaned = self._names(context)
+        if (
+            not exact and not cleaned.queries
+        ):  # nothing identifies it; recorded, so it is not asked again
             return DtrpgResult(query="", results=[])
         api_key = os.environ[_ENV]
         try:
-            query, products = try_queries(queries, lambda q: _search(q, api_key))
+            query, products = search_names(
+                exact, cleaned, lambda q: _search(q, api_key), lambda p: p.title
+            )
         except (AuthenticationError, RateLimitError) as error:
             raise FatalSourceError(f"DriveThruRPG: {error!r}") from error
         log_file_fields(dtrpg_query=query)
