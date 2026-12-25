@@ -251,8 +251,9 @@ came from ("mouse") when nothing about the file does: an older version searched 
 that folder name. Add `--apply` to redo them; `--source` and `--limit` work as usual. A
 row is replaced only when its new search succeeds, so an interrupted repair can simply
 be run again. It holds the catalog's job lock, so the nightly sync cannot start until it
-ends. For a long repair, add `--parallel`: every source runs at once, with DriveThruRPG's
-rows shared among four processes.
+ends. Both normal `enrich` and `enrich --repair --apply` run in parallel by default
+(`--parallel`, opt out with `--no-parallel`): every source runs at once, with
+DriveThruRPG and LLM text analysis each shared among four processes.
 
 `scan` samples files classified as text from its temporary local copy, reading at
 most 64 KiB. It decodes UTF-8, removes an optional BOM, and replaces undecodable bytes

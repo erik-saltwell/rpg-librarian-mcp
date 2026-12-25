@@ -35,8 +35,10 @@ def create_catalog_engine(db_path: Path) -> Engine:
     )
 
     @event.listens_for(engine, "connect")
-    def _enable_foreign_keys(dbapi_connection, connection_record):
+    def _configure_connection(dbapi_connection, connection_record):
+        dbapi_connection.execute(f"PRAGMA busy_timeout={_LOCK_WAIT_SECONDS * 1000}")
         dbapi_connection.execute("PRAGMA foreign_keys=ON")
+        dbapi_connection.execute("PRAGMA journal_mode=WAL")
 
     return engine
 

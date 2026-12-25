@@ -62,6 +62,12 @@ POOLED_TEXT_CHARS = 12_000
 REPEATED_QUERY_PRODUCTS = 10
 _SHOWN_REPEATED = 10
 _SHOWN_REPAIRS = 10  # examples per source in a repair preview
+# SQLite caps bound parameters per query at 32,766; chunk `IN (...)` safely below it.
+_SQL_IN_CHUNK = 10_000
+
+
+def _chunks(values: Sequence[int], size: int = _SQL_IN_CHUNK) -> list[Sequence[int]]:
+    return [values[i : i + size] for i in range(0, len(values), size)]
 
 
 @dataclass
@@ -95,8 +101,6 @@ def _eligible(
         .where(col(File.disposition) != Disposition.duplicate)
         .order_by(col(File.id))
     )
-    if entry_ids is not None:
-        statement = statement.where(col(Entry.id).in_(entry_ids))
     if not force:
         table = source.table
         if issubclass(table, EntryMetadataBase):
@@ -106,7 +110,13 @@ def _eligible(
         statement = statement.where(~exists().where(covered))
 
     contexts = []
-    rows = session.exec(statement).all()
+    if entry_ids is None:
+        rows = session.exec(statement).all()
+    else:
+        rows = []
+        for chunk in _chunks(entry_ids):
+            rows.extend(session.exec(statement.where(col(Entry.id).in_(chunk))).all())
+        rows.sort(key=lambda row: row[0].id or 0)
     for file, entry, metadata, text in rows:
         assert file.id is not None and entry.id is not None
         contexts.append(
@@ -144,13 +154,17 @@ def _pack_contexts(
         .join(Entry, col(Entry.pack_id) == col(Pack.id))
         .order_by(col(Entry.id))
     )
-    if entry_ids is not None:
-        statement = statement.where(col(Entry.id).in_(entry_ids))
     if not force:
         statement = statement.where(
             ~exists().where(col(table.entry_id) == col(Entry.id))
         )
-    rows = session.exec(statement).all()
+    if entry_ids is None:
+        rows = session.exec(statement).all()
+    else:
+        rows = []
+        for chunk in _chunks(entry_ids):
+            rows.extend(session.exec(statement.where(col(Entry.id).in_(chunk))).all())
+        rows.sort(key=lambda row: row[1].id or 0)
     views = pack_views(session, [pack.id for pack, _ in rows if pack.id is not None])
     contexts = []
     for pack, entry in rows:
@@ -400,14 +414,14 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
     names = args.source or list(SOURCES)
     if args.limit is not None and args.limit < 1:
         raise UsageError("--limit must be at least 1.")
-    # Callers inside the application build their own arguments, without these two.
+    # Callers inside the application build their own arguments, without these flags.
     repair, apply = getattr(args, "repair", False), getattr(args, "apply", False)
-    parallel = getattr(args, "parallel", False)
+    parallel = getattr(args, "parallel", True)
     if apply and not repair:
         raise UsageError("--apply only goes with --repair.")
-    if parallel and not apply:
-        raise UsageError("--parallel only goes with --repair --apply.")
     if not repair:
+        if parallel:
+            return _run_in_parallel(args, catalog_path, names, repair=False)
         return _run_sources(args, catalog_path, names)
 
     if args.force:
@@ -420,30 +434,87 @@ def run(args: argparse.Namespace, catalog_path: Path) -> int:
         return _preview_repairs(args, catalog_path, names)
     with catalog_job_lock(catalog_path):  # a nightly sync must not run alongside
         if parallel:
-            return _repair_in_parallel(args, catalog_path, names)
+            return _run_in_parallel(args, catalog_path, names, repair=True)
         return _run_sources(args, catalog_path, names)
 
 
-def _repair_in_parallel(
-    args: argparse.Namespace, catalog_path: Path, names: Sequence[str]
+def _run_in_parallel(
+    args: argparse.Namespace,
+    catalog_path: Path,
+    names: Sequence[str],
+    *,
+    repair: bool,
 ) -> int:
-    """Redo the chosen sources' bad rows with every source running at once."""
+    """Run the chosen sources concurrently, splitting slow sources across workers."""
     results: dict[str, SourceStats] = {}
     jobs: list[Job] = []
+    entry_ids_filter = getattr(args, "entry_ids", None)
+    context_prefix = getattr(args, "context_prefix", None)
+    deadline = getattr(args, "deadline", None)
     with session_scope(catalog_path) as session:
         for name, source in SOURCES.items():
-            if name not in names or not isinstance(source, SearchSource):
+            if name not in names:
+                continue
+            if repair and not isinstance(source, SearchSource):
                 continue
             if reason := source.unavailable_reason():
                 results[name] = SourceStats(skipped_reason=reason)
                 continue
-            found = _repairs(session, source, getattr(args, "entry_ids", None))
-            entry_ids = [c.entry_id for c in found.contexts]
-            results[name] = SourceStats(eligible=len(entry_ids))
-            jobs += split(name, entry_ids[: args.limit])
+            removed = 0
+            if repair:
+                assert isinstance(source, SearchSource)
+                contexts = _repairs(session, source, entry_ids_filter).contexts
+            else:
+                everything = _eligible(session, source, args.force, entry_ids_filter)
+                if context_prefix:
+                    everything = [
+                        replace(
+                            c,
+                            relative_path=c.relative_path.removeprefix(
+                                context_prefix + "/"
+                            ),
+                        )
+                        for c in everything
+                    ]
+                contexts = [c for c in everything if source.wants(c)]
+                if args.force:
+                    for context in everything:
+                        if source.wants(context):
+                            continue
+                        key = (
+                            context.entry_id
+                            if keyed_by_entry(source.table)
+                            else context.file_id
+                        )
+                        stale = session.get(source.table, key)
+                        if stale is not None:
+                            session.delete(stale)
+                            removed += 1
+                    session.commit()
+            results[name] = SourceStats(eligible=len(contexts), removed=removed)
+            chosen = contexts[: args.limit]
+            deadline_seconds = (
+                max(0.0, deadline - time.monotonic()) if deadline is not None else None
+            )
+            jobs += split(
+                name,
+                [c.entry_id for c in chosen],
+                repair=repair,
+                force=args.force,
+                context_prefix=context_prefix,
+                deadline_seconds=deadline_seconds,
+            )
+
+    if not jobs:
+        _report_sources(results)
+        return 0
+    if len(jobs) == 1:
+        _add_stats(results[jobs[0].source], _enrich_job(jobs[0], catalog_path))
+        _report_sources(results)
+        return 0
 
     failed = False
-    outcomes = run_jobs(jobs, catalog_path, _repair_job)
+    outcomes = run_jobs(jobs, catalog_path, _enrich_job)
     for job, outcome in zip(jobs, outcomes, strict=True):
         if isinstance(outcome, BaseException):
             failed = True
@@ -454,10 +525,20 @@ def _repair_in_parallel(
     return 1 if failed else 0
 
 
-def _repair_job(job: Job, catalog_path: Path) -> SourceStats:
-    """One process's share of a parallel repair."""
+def _enrich_job(job: Job, catalog_path: Path) -> SourceStats:
+    """One process's share of a parallel enrichment run."""
+    deadline = (
+        time.monotonic() + job.deadline_seconds
+        if job.deadline_seconds is not None
+        else None
+    )
     args = argparse.Namespace(
-        entry_ids=job.entry_ids, repair=True, force=False, limit=None
+        entry_ids=job.entry_ids,
+        repair=job.repair,
+        force=job.force,
+        limit=None,
+        context_prefix=job.context_prefix,
+        deadline=deadline,
     )
     # Already migrated by the parent, and processes must not migrate at once.
     with session_scope(catalog_path, migrate=False) as session:

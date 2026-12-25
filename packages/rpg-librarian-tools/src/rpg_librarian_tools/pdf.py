@@ -9,7 +9,7 @@ from pytesseract import TesseractNotFoundError
 
 from ._barcode import scan_publication_identifiers
 from ._ocr import ocr_page_image
-from ._pdf_rendering import render_page_image
+from ._pdf_rendering import render_page_image, silence_mupdf
 from ._text_extraction import (
     _IMAGE_ONLY_OCR_DPI,
     _IMAGE_ONLY_WORD_THRESHOLD,
@@ -96,6 +96,7 @@ def _selected_pages(
 
 def extract_text(path: Path, pages: tuple[int, ...] | None = None) -> TextExtraction:
     """Extract embedded text or OCR from every requested PDF page."""
+    silence_mupdf()
     try:
         doc = fitz.open(path)
     except Exception as error:
@@ -132,6 +133,7 @@ def scan_identifiers(
     path: Path, pages: tuple[int, ...] | None = None
 ) -> tuple[PublicationIdentifier, ...]:
     """Return every valid ISBN/ISSN barcode on the requested PDF pages."""
+    silence_mupdf()
     try:
         doc = fitz.open(path)
     except Exception as error:
@@ -152,6 +154,7 @@ def assess_images(
     path: Path, pages: tuple[int, ...] | None = None
 ) -> PdfImageAssessment:
     """Assess whether the requested PDF pages are likely image-only content."""
+    silence_mupdf()
     try:
         doc = fitz.open(path)
     except Exception as error:

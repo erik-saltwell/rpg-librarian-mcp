@@ -101,6 +101,8 @@ class PdfExtractor(MetadataExtractor):
     def __init__(self, file_path: Path, pool: WorkerPool | None = None) -> None:
         self._path = file_path
         self._media_info: MediaInfo = MediaInfo.parse(filename=file_path)
+        fitz.TOOLS.mupdf_display_errors(False)
+        fitz.TOOLS.mupdf_display_warnings(False)
         self._doc: fitz.Document = fitz.open(file_path)
         self._pool: WorkerPool = pool if pool is not None else IsolatedWorkerPool()
 

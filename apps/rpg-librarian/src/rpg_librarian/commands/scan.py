@@ -456,6 +456,8 @@ class Scanner:
     def _extract_pdf_text(self, file: File, local: Path) -> None:
         assert file.id is not None
         log_file_stage("pdf_open")
+        fitz.TOOLS.mupdf_display_errors(False)
+        fitz.TOOLS.mupdf_display_warnings(False)
         doc = fitz.open(local)
         try:
             if doc.needs_pass or doc.page_count == 0:

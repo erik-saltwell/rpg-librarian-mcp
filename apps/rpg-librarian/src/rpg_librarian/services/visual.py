@@ -227,6 +227,8 @@ def render_visual(
     elif source["media_type"] in {"pdf", "illustrator"}:
         number = 1 if page is None else page
         illustrator = source["media_type"] == "illustrator"
+        fitz.TOOLS.mupdf_display_errors(False)
+        fitz.TOOLS.mupdf_display_warnings(False)
         with fitz.open(path, filetype="pdf") as doc:
             if doc.needs_pass:
                 raise ValueError("PDF is password protected.")

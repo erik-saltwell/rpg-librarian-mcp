@@ -7,7 +7,7 @@ from typing import NamedTuple
 import fitz
 
 from ._ocr import ocr_page_image
-from ._pdf_rendering import render_page_image
+from ._pdf_rendering import render_page_image, silence_mupdf
 
 _BARCODE_SAMPLE_SIZE = 2  # first N pages
 _TEXT_SAMPLE_HEAD = 5  # first N pages
@@ -100,6 +100,7 @@ def extract_pdf_text(file_path: Path, pages: set[int] | None = None) -> PageText
     processed. The return value contains only plain data so callers can decide
     how to log, store, or otherwise orchestrate the result.
     """
+    silence_mupdf()
     doc = fitz.open(file_path)
     try:
         selected_pages = set(range(doc.page_count)) if pages is None else pages
@@ -175,6 +176,7 @@ def is_likely_image_only_isolated(file_path: Path) -> bool:
     call is the same risky PyMuPDF/tesseract combination used elsewhere in
     this module, so it needs the same subprocess isolation and timeout.
     """
+    silence_mupdf()
     doc = fitz.open(file_path)
     try:
         if doc.needs_pass:

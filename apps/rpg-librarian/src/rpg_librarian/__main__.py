@@ -275,8 +275,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verbs["enrich"].add_argument(
         "--parallel",
-        action="store_true",
-        help="With --repair --apply: run every source at once.",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Run every source at once (default). Use --no-parallel for sequential.",
     )
     up = verbs["update-product"]
     up.add_argument(
